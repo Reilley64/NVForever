@@ -617,6 +617,13 @@ fn keys(
             turn += KEY_DEGREES * k * dt;
         }
     }
+    // A controller: the left stick across moves the pin, as the original's
+    // `LockPickMenu::RotateLockpick` reads the left thumb's X with a controller in use.
+    // (Android reads the pads in `touch::input`.)
+    #[cfg(not(target_os = "android"))]
+    if input.controller() {
+        turn += crate::pad::stick(&input.pads, true).x * KEY_DEGREES * dt;
+    }
     // The pointer on a button moves no pin [design: the original hides the pointer over
     // the lock only, `LPM_DetectArea`].
     let on_button = over_button.iter().any(|i| *i != PointerState::None);
@@ -641,6 +648,17 @@ fn turn_pin(game: &mut Picking, moved: &mut f32, delta: f32) {
 fn torque_held(input: &ControlInput, moving_keys: bool) -> bool {
     let controls: &[Control] = if moving_keys { &[Control::Forward, Control::Back, Control::Jump] } else { &[Control::Forward, Control::Back, Control::SlideLeft, Control::SlideRight] };
     controls.iter().any(|&c| input.pressed(c))
+}
+
+/// The right thumb's dead zone in the original's lockpick menu, 8689 of 32767.
+const RIGHT_STICK_TORQUE: f32 = 8689.0 / 32767.0;
+
+/// A controller holds torque: the right stick pushed across past [`RIGHT_STICK_TORQUE`],
+/// or the right trigger more than half way.
+fn pad_torque(input: &ControlInput) -> bool {
+    let stick = crate::pad::stick(&input.pads, false).x.abs() > RIGHT_STICK_TORQUE;
+    let trigger = input.pads.iter().map(|p| p.get(GamepadButton::RightTrigger2).unwrap_or(0.0)).fold(0.0_f32, f32::max) > 0.55;
+    stick || trigger
 }
 
 /// A controller's optional keyboard contribution uses real key/mouse provenance;
@@ -862,6 +880,14 @@ fn step(
         let keyboard_with_pad = input.controller() && crate::bindings::keys_with_pad()
             && (physical_torque_held(&input, moving) || (mouse_turns && input.physical_mouse_pressed(MouseButton::Left)));
         touch::torque(physical, input.controller(), held, aid) || keyboard_with_pad
+    } else if input.controller() {
+        // A controller turns the lock with the right stick across, as the original reads
+        // the right thumb's X (its dead zone 8689 of 32767), or the right trigger; the
+        // left stick moves the pin and never turns the lock. Keys still count with the
+        // Keyboard with Controller switch.
+        let keyboard_with_pad = crate::bindings::keys_with_pad()
+            && (physical_torque_held(&input, moving) || (mouse_turns && input.physical_mouse_pressed(MouseButton::Left)));
+        pad_torque(&input) || keyboard_with_pad || aid
     } else {
         physical || aid
     };
