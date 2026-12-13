@@ -943,15 +943,17 @@ pub(crate) fn quantity_keys(
     let ok: &[KeyCode] = if wasd { &[Enter, NumpadEnter, Space] } else { &[KeyA, Enter, NumpadEnter, Space] };
     let left: &[KeyCode] = if wasd { &[ArrowLeft, KeyA] } else { &[ArrowLeft] };
     let right: &[KeyCode] = if wasd { &[ArrowRight, KeyD] } else { &[ArrowRight] };
+    // Home and End before Ok: the controller's X presses End and Enter at once, the most
+    // and then Ok (`crate::pad::QUANTITY_BUTTONS`).
     let map = [
+        (&[Home][..], Command::Amount(1)),
+        (&[End][..], Command::Amount(i32::MAX)),
         (ok, Command::AmountOk),
         (&[KeyE, Escape][..], Command::AmountCancel),
         (left, Command::AmountStep(-1)),
         (right, Command::AmountStep(1)),
         (&[PageDown][..], Command::AmountStep(-model::QUANTITY_JUMP)),
         (&[PageUp][..], Command::AmountStep(model::QUANTITY_JUMP)),
-        (&[Home][..], Command::Amount(1)),
-        (&[End][..], Command::Amount(i32::MAX)),
     ];
     for (k, c) in map {
         if keys.any_just_pressed(k.iter().copied()) {
@@ -1994,6 +1996,46 @@ mod wheel_hold_tests {
         assert_eq!(Command::wheel(None, -1), Command::Scroll(1));
     }
 
+
+    /// The controller in the "How many?" prompt, through `crate::pad::menu_keys` as in the
+    /// game: LB takes ten away, RB adds ten; LT adds ten and RT takes ten away (the shared
+    /// Page Up and Page Down); the D-pad steps one; X takes the most and confirms.
+    #[test]
+    fn the_quantity_prompt_takes_the_bumpers_and_triggers_from_a_controller() {
+        use bevy::input::gamepad::{RawGamepadButtonChangedEvent, RawGamepadEvent};
+        let run = |button: GamepadButton| -> Vec<Command> {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, bevy::state::app::StatesPlugin))
+                .insert_state(crate::PlayState::Menu)
+                .init_resource::<crate::bindings::Bindings>()
+                .init_resource::<crate::pad::StickButtons>()
+                .init_resource::<crate::pad::MenuKeys>()
+                .insert_resource(crate::pause::Paused(false))
+                .add_plugins(crate::pad::InputSwitchPlugin)
+                .add_systems(PreUpdate, (crate::pad::update_stick_buttons, crate::pad::menu_keys).chain().after(crate::pad::InputSwitchSystems::Switch))
+                .add_message::<MenuInput>()
+                .insert_resource(PromptKeys(false))
+                .add_systems(Update, quantity_keys);
+            app.world_mut().resource_mut::<crate::bindings::Bindings>().device = crate::bindings::InputDevice::Controller;
+            let mut m = MenuModel::test_empty(Mode::Container(FormId(0x100)));
+            m.quantity = Some(model::Quantity { cmd: Command::One, side: Side::Player, row: 0, max: 50, amount: 25, label: None });
+            app.insert_resource(ActiveMenu(Some(m)));
+            let pad = app.world_mut().spawn(Gamepad::default()).id();
+            app.update();
+            app.update();
+            app.world_mut().resource_mut::<bevy::ecs::message::Messages<MenuInput>>().clear();
+            app.world_mut().write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(pad, button, 1.0)));
+            app.update();
+            app.world_mut().resource_mut::<bevy::ecs::message::Messages<MenuInput>>().drain().map(|e| e.0).collect()
+        };
+        assert_eq!(run(GamepadButton::LeftTrigger), vec![Command::AmountStep(-model::QUANTITY_JUMP)], "LB");
+        assert_eq!(run(GamepadButton::RightTrigger), vec![Command::AmountStep(model::QUANTITY_JUMP)], "RB");
+        assert_eq!(run(GamepadButton::LeftTrigger2), vec![Command::AmountStep(model::QUANTITY_JUMP)], "LT");
+        assert_eq!(run(GamepadButton::RightTrigger2), vec![Command::AmountStep(-model::QUANTITY_JUMP)], "RT");
+        assert_eq!(run(GamepadButton::DPadLeft), vec![Command::AmountStep(-1)], "D-pad left");
+        assert_eq!(run(GamepadButton::West), vec![Command::Amount(i32::MAX), Command::AmountOk], "X: the most, then Ok");
+        assert_eq!(run(GamepadButton::South), vec![Command::AmountOk], "A: Ok as shown");
+    }
     #[test]
     fn wasd_as_arrow_keys_switches_barter_columns_and_steps_quantity_only_when_enabled() {
         let run_barter_key = |wasd: bool, key: KeyCode| -> Vec<Command> {
