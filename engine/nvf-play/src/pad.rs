@@ -1115,6 +1115,12 @@ impl MenuPages<'_> {
         self.tweaks.as_ref().is_some_and(|t| t.game.wasd_as_arrow_keys)
     }
 
+    /// Whether the Pip-Boy's STATS page shows CND (status tab, its first view), whose left
+    /// stick steps the chosen limb (`crate::pipboy::stats::StatsView::step_limb`).
+    fn cnd_open(&self, at: MenuAt) -> bool {
+        at.code == Some(fnv_game::game::menus::STATS) && at.tab == 0 && self.stats.as_ref().is_some_and(|s| s.status == 0)
+    }
+
     /// Where the menus are, the game's top menu being `code`.
     pub fn at(&self, code: Option<u16>) -> MenuAt {
         if let Some(s) = self.poker.as_ref().and_then(|p| p.0.as_ref()) {
@@ -1305,7 +1311,9 @@ pub(crate) fn menu_keys(
             }
             if in_menu {
                 if let Some(s) = sticks.as_ref() {
-                    stick_keys(stick_menu_keys(at, pages.wasd()), &pads.filter_sticks(s), &mk.held, &mut want);
+                    // Not on CND: its left stick steps the chosen limb across the Vault Boy
+                    // (`crate::pipboy::stats`), the D-pad keeps CND, RAD and EFF.
+                    stick_keys(stick_menu_keys(at, pages.wasd()).filter(|_| !pages.cnd_open(at)), &pads.filter_sticks(s), &mk.held, &mut want);
                 }
             }
         }

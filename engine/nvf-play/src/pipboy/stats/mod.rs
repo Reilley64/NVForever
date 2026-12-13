@@ -85,6 +85,19 @@ const HINT_KEYS: [&str; 4] = ["S)", "E)", "A)", "X)"];
 /// (`crate::pad::menu_buttons`: A, X, Y on CND; A, X on RAD) [design: #1662, #1898].
 pub(crate) const HINT_KEY_CODES: [KeyCode; 5] = [KeyCode::KeyS, KeyCode::KeyE, KeyCode::KeyA, KeyCode::KeyX, KeyCode::KeyX];
 const SWITCH_LIMBS: usize = 4;
+/// The torso in `model::LIMB_NAMES`.
+const LIMB_TORSO: usize = 1;
+/// Each limb's neighbour on the Vault Boy (`model::LIMB_NAMES` order: head, torso, left
+/// arm, right arm, left leg, right leg) up, down, left and right on the screen, where the
+/// figure's right arm and leg are on the left: the original's StatsMenu body-part links.
+const LIMB_NEIGHBOURS: [[Option<usize>; 4]; 6] = [
+    [None, Some(1), Some(3), Some(2)],
+    [Some(0), Some(5), Some(3), Some(2)],
+    [Some(0), Some(4), Some(1), None],
+    [Some(0), Some(5), None, Some(1)],
+    [Some(1), None, Some(5), None],
+    [Some(1), None, None, Some(4)],
+];
 
 /// The status tab's hint `i` for the device in use.
 fn hint_key(v: &StatsView, i: usize) -> String {
@@ -364,6 +377,19 @@ impl StatsView {
         self.cycled = true;
     }
 
+    /// Move the chosen limb one step on the Vault Boy with a controller's stick (`d`: up,
+    /// down, left, right on the screen), as the original's body-part controller links
+    /// each part to its neighbours; from the whole body the first step picks the torso
+    /// [design].
+    pub fn step_limb(&mut self, d: usize) {
+        self.limb = match self.aimed() {
+            None => Some(LIMB_TORSO),
+            Some(i) => LIMB_NEIGHBOURS.get(i).and_then(|n| n.get(d).copied().flatten()).or(Some(i)),
+        };
+        self.hover = None;
+        self.cycled = true;
+    }
+
     /// Switch General between its two lists.
     pub fn switch(&mut self) {
         self.reputation = !self.reputation;
@@ -408,6 +434,7 @@ pub struct Input<'w, 's> {
     asks: MessageWriter<'w, UseHint>,
     tiles: Option<Res<'w, crate::tiles::stats_menu::StatsTiles>>,
     taken: Option<Res<'w, super::KeysTaken>>,
+    sticks: Option<Res<'w, crate::pad::StickButtons>>,
 }
 
 /// Keep a cached [`read::Forms`] aligned with the active [`crate::PlayWorld`]'s load
@@ -530,6 +557,17 @@ pub fn prepare(
         if !new {
             let hardcore = src.script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.hardcore());
             change(&mut view, |v| ask = keys(&input.keys.snapshot(), v, tab, hardcore));
+            // A controller's left stick steps the chosen limb on CND (the D-pad keeps
+            // CND, RAD and EFF).
+            if tab == 0 && view.status == 0 {
+                if let Some(sticks) = input.sticks.as_deref() {
+                    for (d, dir) in crate::pad::StickDir::ALL.into_iter().enumerate() {
+                        if sticks.just_pressed(dir) {
+                            change(&mut view, |v| v.step_limb(d));
+                        }
+                    }
+                }
+            }
         }
         if let Some(a) = ask {
             input.asks.write(a);
