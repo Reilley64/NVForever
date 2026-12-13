@@ -1632,22 +1632,23 @@ fn read_keys(
                 vats.keys.target_step = direction(crate::pad::stick(&input.pads, false).x);
             }
             vats.stick_was = way;
-            // The left stick, pushed any way: the part that lies that way on the screen
-            // from the selected one [design: the file names the stick, not the rule]; where
-            // none does, the part before (up, left) or after (down, right).
+            // The left stick: up and down cycle the target's parts, the one before or after
+            // in the list as W and S do; left and right the part that lies that way on the
+            // screen from the selected one, else the part before or after [design: the
+            // file names the stick, not the rule].
             use crate::pad::StickDir;
             let pushed = input.stick_buttons().as_ref().filter(|_| playing).and_then(|s| StickDir::ALL.into_iter().find(|d| s.just_pressed(*d)));
-            if let Some(d) = pushed {
-                let (dir, step) = match d {
-                    StickDir::Up => ((0.0, -1.0), -1),
-                    StickDir::Down => ((0.0, 1.0), 1),
-                    StickDir::Left => ((-1.0, 0.0), -1),
-                    StickDir::Right => ((1.0, 0.0), 1),
-                };
-                match tiles.as_deref().filter(|t| t.drawn).and_then(|t| t.toward(dir)) {
-                    Some(i) => vats.keys.hover_part = Some(i),
-                    None => vats.keys.part_step = step,
+            match pushed {
+                Some(StickDir::Up) => vats.keys.part_step = -1,
+                Some(StickDir::Down) => vats.keys.part_step = 1,
+                Some(d) => {
+                    let (dir, step) = if d == StickDir::Left { ((-1.0, 0.0), -1) } else { ((1.0, 0.0), 1) };
+                    match tiles.as_deref().filter(|t| t.drawn).and_then(|t| t.toward(dir)) {
+                        Some(i) => vats.keys.hover_part = Some(i),
+                        None => vats.keys.part_step = step,
+                    }
                 }
+                None => {}
             }
         } else if vats.phase == Phase::Marking {
             vats.keys.target_step = i32::from(pressed(Control::SlideRight)) - i32::from(pressed(Control::SlideLeft));
@@ -3179,7 +3180,7 @@ fn classic_frame(
     let parts_len = if v.preview.target == Some(target) { v.preview.parts.len() } else { 0 };
     if parts_len > 0 {
         if keys.part_step != 0 && parts_len > 1 {
-            v.classic.part = classic::cycle(v.classic.part, parts_len, keys.part_step);
+            v.classic.part = step_part(&v.preview.parts, v.classic.part, keys.part_step);
             let p = &v.preview.parts[v.classic.part];
             info!("vats mode: classic: part {} ({})", p.spot.part, chance_text(p.spot.chance));
             sounds.play(v, "UIVATSMove");
@@ -3541,6 +3542,34 @@ fn parts_of(phys: &PhysState, parts: &ActorParts, actor: u32, out: &mut Vec<Opti
     if out.is_empty() {
         out.push(None);
     }
+}
+
+/// Where a part comes when stepping through a target's parts: head, right arm, torso, left
+/// arm, right leg, left leg (by their condition actor values), then any other part in the
+/// list's order, then the held weapon. Right before left: a target facing the player shows
+/// its right side on the screen's left, so the arms and the legs step left to right as seen
+/// [design: the owner's request 2026-12-13].
+fn part_rank(p: &PreviewPart) -> u8 {
+    if p.part == Some(crate::hitvol::WEAPON_PART) {
+        return 7;
+    }
+    match p.spot.condition {
+        Some(25) => 0,
+        Some(28) => 1,
+        Some(26) => 2,
+        Some(27) => 3,
+        Some(30) => 4,
+        Some(29) => 5,
+        _ => 6,
+    }
+}
+
+/// The part `step` on from `at` in [`part_rank`]'s order, round the ends.
+fn step_part(parts: &[PreviewPart], at: usize, step: i32) -> usize {
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by_key(|&i| (part_rank(&parts[i]), i));
+    let here = order.iter().position(|&i| i == at).unwrap_or(0);
+    order[classic::cycle(here, order.len(), step)]
 }
 
 /// While marking, every body part's chance on the previewed target (§17.5): the target and
@@ -5024,6 +5053,24 @@ impl Plugin for VatsModePlugin {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stepping_the_parts_goes_head_arms_torso_legs_right_before_left_then_the_weapon() {
+        let part = |id: u8, av: Option<u16>| super::PreviewPart { part: Some(id), spot: super::Spot { condition: av, ..Default::default() }, ..Default::default() };
+        // The list's own order: torso, weapon, right leg, head, antenna (no condition),
+        // left arm, left leg, right arm.
+        let parts = vec![part(0, Some(26)), part(crate::hitvol::WEAPON_PART, None), part(10, Some(30)), part(1, Some(25)), part(20, None), part(3, Some(27)), part(7, Some(29)), part(5, Some(28))];
+        let mut at = 3; // the head
+        let mut seen = Vec::new();
+        for _ in 0..parts.len() {
+            at = super::step_part(&parts, at, 1);
+            seen.push(at);
+        }
+        // Right arm, torso, left arm, right leg, left leg, the antenna, the weapon, the head.
+        assert_eq!(seen, vec![7, 0, 5, 2, 6, 4, 1, 3]);
+        assert_eq!(super::step_part(&parts, 3, -1), 1, "up from the head wraps to the weapon");
+        assert_eq!(super::step_part(&parts, 0, -1), 7, "up from the torso is the right arm");
+    }
+
     #[test]
     fn a_projectile_near_the_crosshair_line_is_marked_by_the_tweaks() {
         use crate::combat::VatsProjectile;
