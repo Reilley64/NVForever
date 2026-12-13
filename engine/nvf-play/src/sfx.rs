@@ -32,11 +32,14 @@
 //!   a place follows its record's attenuation curve [documented: GECK wiki Sound,
 //!   Attenuation tab: five sliders, "the sound's volume percentage at its inner radius"
 //!   down to "at its outer radius", the curve between, "logarithmic" by default]: the
-//!   first point within its minimum distance of the listener (the player's eye), the last
-//!   at its maximum distance, silent beyond ([`distance_gain`]). The three middle points
-//!   stand evenly between the two distances and the volume goes straight from point to
-//!   point ([`curve_gain`]) [hypothesis]; a percentage is a share of the amplitude
-//!   [hypothesis]. A record without a curve plays the default 100, 50, 20, 5, 0. A sound
+//!   full level within its minimum distance of the listener (the player's eye), the last
+//!   point at its maximum distance, silent beyond ([`distance_gain`]). The five points stand
+//!   evenly from the minimum to the maximum distance; each percentage is a level of
+//!   20·log10(p/100) dB (0 %: −50 dB) and the level goes straight in dB from point to point
+//!   ([`curve_gain`]) [observed: references/fnv_decomp, `BSWin32GameSound::UpdateEmitterPosition`
+//!   @fnv 0x00aed990 and `AudioAttenuation::SetAttenuationValues` @0x00aeff60 (−2000·log10
+//!   millibels, 5000 for 0 %); references/radio-and-mask-audio-comparison.md §A.1.4]. A
+//!   record without a curve plays the default 100, 50, 20, 5, 0. A sound
 //!   with the 2D flag is played "with no 3D positioning or inner/outer radii" [documented:
 //!   GECK wiki Sound]: as loud wherever it is asked for, unless it also has the 2D Radius
 //!   flag, which keeps the radii ([`no_radii`], [`placed_gain`], #3444). What another actor
@@ -1320,12 +1323,13 @@ pub fn distance_gain(s: &Sound, distance: f32) -> f32 {
     }
     let curve = s.attenuation_curve.unwrap_or(DEFAULT_ATTENUATION_CURVE).map(|p| (p / 100.0).clamp(0.0, 1.0));
     let (min, max) = (s.min_distance.max(1.0), s.max_distance);
+    // Within the minimum distance, full level whatever the first point says (module notes).
     if distance <= min {
-        return curve[0];
+        return 1.0;
     }
     if max <= min {
-        // No span to lay the curve on: the inner level, falling as min ÷ distance [design].
-        return curve[0] * min / distance;
+        // No span to lay the curve on: falling as min ÷ distance [design].
+        return min / distance;
     }
     if distance >= max {
         return 0.0;
@@ -1353,14 +1357,16 @@ pub fn placed_gain(s: &Sound, distance: f32) -> f32 {
     distance_gain(s, distance)
 }
 
-/// A five-point curve at `t` (0 at the inner radius, 1 at the outer): the points stand
-/// evenly over the span, straight lines between them [hypothesis: the GECK's five
-/// sliders say nothing of where the middle three stand].
+/// A five-point curve of amplitude shares at `t` (0 at the inner radius, 1 at the outer):
+/// the points stand evenly over the span, each a level of 20·log10(share) dB (0: −50 dB),
+/// straight lines in dB between them (module notes).
 pub fn curve_gain(curve: &[f32; 5], t: f32) -> f32 {
+    let db = |p: f32| if p > 0.0 { 20.0 * p.log10() } else { -50.0 };
     let x = t.clamp(0.0, 1.0) * 4.0;
     let i = (x.floor() as usize).min(3);
     let f = x - i as f32;
-    curve[i] + (curve[i + 1] - curve[i]) * f
+    let level = db(curve[i]) + (db(curve[i + 1]) - db(curve[i])) * f;
+    10f32.powf(level / 20.0)
 }
 
 /// The gain the record's static attenuation leaves.
@@ -3182,6 +3188,19 @@ impl Plugin for SfxPlugin {
 mod tests {
     use super::*;
 
+    /// The original's falloff: curve points as dB, straight lines in dB, full within the
+    /// minimum (references/radio-and-mask-audio-comparison.md §A.4, AMLRadio's curve).
+    #[test]
+    fn the_curve_falls_in_db_as_the_original() {
+        let s = Sound { min_distance: 150.0, max_distance: 1800.0, attenuation_curve: Some([100.0, 59.0, 27.0, 7.0, 0.0]), ..Sound::default() };
+        let db = |d: f32| 20.0 * distance_gain(&s, d).log10();
+        for (d, want) in [(300.0, -1.7), (500.0, -3.9), (900.0, -10.1), (1300.0, -20.6), (1650.0, -40.2)] {
+            assert!((db(d) - want).abs() < 0.3, "{d}: {:.1} dB, the original {want}", db(d));
+        }
+        assert_eq!(distance_gain(&s, 100.0), 1.0);
+        assert_eq!(distance_gain(&s, 1800.0), 0.0);
+    }
+
     #[test]
     fn the_voice_limit_holds_back_a_crowd() {
         assert!(voice_free(0, 0));
@@ -3555,7 +3574,8 @@ mod tests {
         // The default curve (100, 50, 20, 5, 0) over the 800 units from 200 to 1000.
         assert!((distance_gain(&s, 400.0) - 0.5).abs() < 1e-6);
         assert!((distance_gain(&s, 600.0) - 0.2).abs() < 1e-6);
-        assert!((distance_gain(&s, 700.0) - 0.125).abs() < 1e-6);
+        // Between points, straight in dB: halfway from 20 % (−14 dB) to 5 % (−26 dB) is −20 dB.
+        assert!((distance_gain(&s, 700.0) - 0.1).abs() < 1e-4);
         assert!((distance_gain(&s, 800.0) - 0.05).abs() < 1e-6);
         assert_eq!(distance_gain(&s, 1000.0), 0.0);
         assert_eq!(distance_gain(&s, 5000.0), 0.0);
