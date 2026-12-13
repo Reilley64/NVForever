@@ -184,6 +184,52 @@ pub struct Words(pub Dictionary);
 #[derive(Resource, Default)]
 pub struct TerminalScreen(pub Option<Session>);
 
+impl TerminalScreen {
+    /// Put the open terminal away for a barter menu its result script opens
+    /// (`crate::menu::open_menus`): its session ends here, so its screen goes as a closed
+    /// one does (`draw`, `backdrop`), and [`back_to_terminal`] opens it again once the barter
+    /// menu has closed. The model stays open behind the barter menu. The terminal's reference.
+    pub(crate) fn put_away(&mut self) -> Option<u32> {
+        self.0.take().map(|s| s.reference.0)
+    }
+}
+
+/// The terminal put away for a barter menu its result script opened, to open again after
+/// it: the original opens the barter menu over the terminal, which is there again when the
+/// barter menu closes [observed: references/fnv_decomp, `BarterMenu::Create` @fnv 0x0072d250
+/// reads its file and opens without closing another menu but a barter menu].
+#[derive(Resource, Default)]
+pub struct BarterFromTerminal(pub Option<u32>);
+
+/// Open the put-away terminal again once its barter menu has closed (or never opened):
+/// back in the world, it is asked for as a terminal is.
+fn back_to_terminal(
+    state: Res<State<PlayState>>,
+    mut next: ResMut<NextState<PlayState>>,
+    mut after: ResMut<BarterFromTerminal>,
+    screen: Res<TerminalScreen>,
+    active: Option<Res<crate::menu::ActiveMenu>>,
+    mut open: MessageWriter<OpenTerminal>,
+) {
+    let Some(reference) = after.0 else { return };
+    if screen.0.is_some() || active.is_some_and(|a| a.0.is_some()) {
+        return;
+    }
+    match state.get() {
+        PlayState::Playing => {
+            after.0 = None;
+            info!("terminal 0x{reference:08X}: open again after the barter menu its script opened");
+            open.write(OpenTerminal { reference });
+        }
+        // No barter menu came up: back to the world first, then the terminal.
+        PlayState::Menu => {
+            info!("terminal 0x{reference:08X}: no barter menu is open over it: back to the world first");
+            next.set(PlayState::Playing);
+        }
+        _ => {}
+    }
+}
+
 /// [design, #2403] Synthetic hacking states for reports integration tests only.
 #[cfg(feature = "report-test-support")]
 #[doc(hidden)]
@@ -527,6 +573,8 @@ impl Plugin for TerminalPlugin {
             )
             .add_systems(Update, touch::draw.after(draw).in_set(PlaySet::Ui))
             .add_systems(OnExit(PlayState::Menu), close)
+            .init_resource::<BarterFromTerminal>()
+            .add_systems(Update, back_to_terminal.before(open).after(crate::menu::open_menus).in_set(PlaySet::Ui))
             .add_systems(Update, fade_out.in_set(PlaySet::Ui))
             .add_systems(Last, report);
         #[cfg(any(target_os = "android", test))]
@@ -1457,6 +1505,49 @@ fn follow_open(time: Res<Time>, mut opening: ResMut<TerminalOpening>, doors: Opt
 fn close_model(doors: Option<&mut crate::doors::Doors>, reference: u32) {
     if doors.is_some_and(|d| d.set_open(reference, false)) {
         info!("terminal 0x{reference:08X} closes");
+    }
+}
+
+#[cfg(test)]
+mod barter_tests {
+    use super::*;
+
+    fn app(state: PlayState) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+            .insert_state(state)
+            .init_resource::<TerminalScreen>()
+            .insert_resource(BarterFromTerminal(Some(0x0015EF62)))
+            .add_message::<OpenTerminal>()
+            .add_systems(Update, back_to_terminal);
+        app
+    }
+
+    fn asked(app: &mut App) -> Vec<u32> {
+        app.world_mut().resource_mut::<bevy::ecs::message::Messages<OpenTerminal>>().drain().map(|m| m.reference).collect()
+    }
+
+    /// The put-away terminal comes back once the barter menu has closed and the world runs.
+    #[test]
+    fn the_terminal_comes_back_after_its_barter_menu() {
+        let mut app = app(PlayState::Playing);
+        app.update();
+        assert_eq!(asked(&mut app), vec![0x0015EF62]);
+        assert_eq!(app.world().resource::<BarterFromTerminal>().0, None);
+        app.update();
+        assert!(asked(&mut app).is_empty(), "once");
+    }
+
+    /// A barter menu that never came up: back to the world first, then the terminal.
+    #[test]
+    fn a_barter_menu_that_never_opened_leaves_the_terminal_to_come_back() {
+        let mut app = app(PlayState::Menu);
+        app.update();
+        assert!(asked(&mut app).is_empty());
+        app.update();
+        app.update();
+        assert_eq!(*app.world().resource::<State<PlayState>>().get(), PlayState::Playing);
+        assert_eq!(asked(&mut app), vec![0x0015EF62]);
     }
 }
 

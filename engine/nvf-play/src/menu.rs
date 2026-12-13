@@ -432,6 +432,7 @@ pub(crate) fn open_menus(
     animated: (Option<ResMut<crate::doors::Doors>>, Option<ResMut<crate::container_anim::ContainerOpening>>),
     (after, tweaks, mut corner): CombatGate,
     mut live: Option<ResMut<LiveMenu>>,
+    (mut terminal, mut after_terminal): (Option<ResMut<crate::terminal::TerminalScreen>>, Option<ResMut<crate::terminal::BarterFromTerminal>>),
 ) {
     let mut script = script.map(|s| s.into_inner());
     let steal = steals.read().last().copied();
@@ -465,7 +466,11 @@ pub(crate) fn open_menus(
         active.0 = None;
     }
     let talking = *state.get() == PlayState::Dialogue;
-    let allowed = *state.get() == PlayState::Playing || (barter.is_some() && talking);
+    // A terminal's result script opening a barter menu (ShowBarterMenu): the original opens
+    // it over the terminal; here the terminal is put away and comes back after it
+    // (`crate::terminal::BarterFromTerminal`).
+    let from_terminal = barter.is_some() && active.0.is_none() && terminal.as_ref().is_some_and(|t| t.0.is_some()) && after_terminal.is_some();
+    let allowed = *state.get() == PlayState::Playing || (barter.is_some() && talking) || from_terminal;
     if !allowed || active.0.is_some() || wait.is_some_and(|w| w.is_open()) {
         info!("menu request ignored: a menu is already open");
         if let Some(b) = barter {
@@ -473,6 +478,12 @@ pub(crate) fn open_menus(
             crate::script::engine_menu_closed(script.as_deref_mut(), Mode::Barter(FormId(b.merchant)));
         }
         return;
+    }
+    if from_terminal {
+        if let (Some(t), Some(a)) = (terminal.as_deref_mut(), after_terminal.as_deref_mut()) {
+            a.0 = t.put_away();
+            info!("menu: the terminal is put away for the barter menu its script opens");
+        }
     }
     // A container whose model opens (a locker, a safe): its "Open" plays first
     // (`crate::container_anim`).
@@ -584,7 +595,9 @@ pub(crate) fn open_menus(
             }
             if walk_on {
                 info!("menu: the player moves on while the Pip-Boy comes up (tweak)");
-            } else if !talking {
+            } else if !talking && *state.get() != PlayState::Menu {
+                // Already a menu (a terminal put away for this barter menu): setting it again
+                // would leave and enter `Menu`, and leaving closes the menu just opened.
                 next.set(PlayState::Menu);
             }
         }
