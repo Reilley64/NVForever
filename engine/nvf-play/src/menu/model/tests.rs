@@ -2181,3 +2181,36 @@ fn quantity_select_short_keys_setting_defaults_off_syncs_and_round_trips_ini() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Emptying the selected stack in a ySI-sorted list selects the row that came after it in the
+/// list as shown, as the original keeps the selection's place
+/// (`ListBox<ItemChange *>::RestoreListState`), not the next row in the refresh's own name order.
+#[test]
+fn emptying_a_stack_in_a_ysi_sorted_list_selects_its_neighbour_as_shown() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut m = MenuModel::open_inventory(&mut w).unwrap();
+    let names: Vec<FormId> = m.list(Side::Player).rows.iter().filter(|r| r.folder.is_none()).map(|r| r.item).collect();
+    assert!(names.len() >= 3);
+    // ySI tags in the reverse of the name order.
+    let tags = names.clone();
+    let resolve = move |id: FormId| {
+        let at = tags.iter().position(|t| *t == id)?;
+        Some(fnv_game::ui_ysi::YsiItemDisplay {
+            tag: Some(format!("({:03})", tags.len() - at)),
+            icon: None,
+            template: fnv_game::ui_ysi::YSI_DEFAULT_TEMPLATE.into(),
+        })
+    };
+    m.apply_ysi_options(true, false, resolve.clone());
+    let shown: Vec<FormId> = m.list(Side::Player).rows.iter().map(|r| r.item).collect();
+    assert_eq!(shown[0], *names.last().unwrap(), "tags reverse the order");
+    m.selected[Side::Player as usize] = 0;
+    // Empty the first shown stack.
+    let row = m.selected_row(Side::Player).unwrap().clone();
+    let taken: i32 = w.inventory_mut(PLAYER).unwrap().take_at(row.item, row.count, row.pick()).iter().map(|g| g.1).sum();
+    assert_eq!(taken, row.count);
+    m.refresh(&mut w).unwrap();
+    m.apply_ysi_options(true, false, resolve);
+    assert_eq!(m.selected_row(Side::Player).map(|r| r.item), Some(shown[1]), "the row after it as shown takes the selection");
+}
