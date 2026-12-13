@@ -468,6 +468,12 @@ pub struct TweakSettings {
     /// motion (Steam Input's gyro sent as a mouse) turns the view along with the right
     /// stick, and the device stays the controller [design].
     pub gyro_mouse: bool,
+    /// Steam Input's Gyro To Mouse "Dots Per 360°" as the slider holds it (0 to 1 for 0
+    /// to [`GYRO_DOTS_MAX`]); 0: off, the mouse sensitivity turns the Gyro Mouse instead.
+    pub gyro_counts: f32,
+    /// The Gyro Mouse's real-world sensitivity as the slider holds it (0 to 1 for x0 to
+    /// [`GYRO_SCALE_MAX`]): degrees of view per degree of the controller's turn.
+    pub gyro_sensitivity: f32,
     /// `bFasterControllerPOVRotate`: a controller circles the camera (Toggle POV held)
     /// twice as fast.
     pub faster_pad_orbit: bool,
@@ -1021,6 +1027,8 @@ impl Default for TweakSettings {
             rt_dead_zone: 0.75,
             responsive_stick: false,
             gyro_mouse: false,
+            gyro_counts: GYRO_DOTS_DEFAULT / GYRO_DOTS_MAX,
+            gyro_sensitivity: 1.0 / GYRO_SCALE_MAX,
             faster_pad_orbit: false,
             vanity_returns_first: false,
             horizontal_look: 1.0,
@@ -1154,6 +1162,29 @@ fn special_index(total: i32) -> usize {
 
 /// A multiplier as a slider: the part `v` is the factor `2v` (0 to 2 in tenths, 1 in the
 /// middle).
+/// The most Dots Per 360° the Gyro Mouse's slider reaches.
+pub const GYRO_DOTS_MAX: f32 = 20000.0;
+/// Steam Input's default Gyro To Mouse "Dots Per 360°": counts sent for a full turn at
+/// its Gyro Sensitivity 1 [documented: Steam client's Gyro To Mouse settings, the Source 2
+/// standard of 0.022° a count at 2.5x; references/gyro-aiming-research.md §3].
+pub const GYRO_DOTS_DEFAULT: f32 = 6545.0;
+/// The most degrees of view per degree of turn the Gyro Mouse's sensitivity reaches.
+pub const GYRO_SCALE_MAX: f32 = 4.0;
+
+impl TweakSettings {
+    /// The Gyro Mouse's mouse counts per degree of the controller's turn (Steam's Dots
+    /// Per 360° over 360); `None`: the mouse sensitivity turns it instead.
+    pub fn gyro_counts_per_degree(&self) -> Option<f32> {
+        let c = self.gyro_counts * GYRO_DOTS_MAX / 360.0;
+        (c > 0.0 && c.is_finite()).then_some(c)
+    }
+
+    /// The Gyro Mouse's degrees of view per degree of the controller's turn.
+    pub fn gyro_scale(&self) -> f32 {
+        (self.gyro_sensitivity * GYRO_SCALE_MAX).max(0.0)
+    }
+}
+
 fn factor(v: f32) -> f64 {
     f64::from(v) * 2.0
 }
@@ -2167,6 +2198,46 @@ impl Plugin for TweaksPlugin {
         part!(app, "lt-dead-zone", "Left Trigger Press Point", "How far LT goes down before it counts as pressed, with Trigger Dead Zones on. (Stewie's Tweaks iDeadzoneLT)", lt_dead_zone);
         part!(app, "rt-dead-zone", "Right Trigger Press Point", "How far RT goes down before it counts as pressed, with Trigger Dead Zones on. (Stewie's Tweaks iDeadzoneRT)", rt_dead_zone);
         switch!(app, "gyro-mouse", "Gyro Mouse With a Controller", "With a controller in use, mouse motion (Steam Input's gyro as a mouse) turns the view with the right stick; the device stays the controller and menus get no pointer.", gyro_mouse);
+        add_setting(
+            app,
+            Setting::slider(
+                "tweak-gyro-counts",
+                GROUP,
+                "Gyro Mouse: Steam Dots Per 360",
+                "Set it to Steam Input's Gyro To Mouse Dots Per 360 (6545 by default): the gyro then turns the view in real degrees by the row below. Off: by the mouse sensitivity.",
+                Slider {
+                    get: |w| w.get_resource::<TweakSettings>().map_or(GYRO_DOTS_DEFAULT / GYRO_DOTS_MAX, |t| t.gyro_counts),
+                    set: |w, v| {
+                        if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
+                            t.gyro_counts = v;
+                        }
+                    },
+                    min: 0.0,
+                    step: 5.0 / GYRO_DOTS_MAX,
+                    shown: Some(|v| if v <= 0.0 { "Off".to_string() } else { format!("{:.0}", v * GYRO_DOTS_MAX) }),
+                },
+            ),
+        );
+        add_setting(
+            app,
+            Setting::slider(
+                "tweak-gyro-sensitivity",
+                GROUP,
+                "Gyro Mouse: Sensitivity",
+                "Degrees the view turns per degree the controller turns, made smaller as a sight or scope zooms in; x1.0 is one to one.",
+                Slider {
+                    get: |w| w.get_resource::<TweakSettings>().map_or(1.0 / GYRO_SCALE_MAX, |t| t.gyro_sensitivity),
+                    set: |w, v| {
+                        if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
+                            t.gyro_sensitivity = v;
+                        }
+                    },
+                    min: 0.0,
+                    step: 0.05 / GYRO_SCALE_MAX,
+                    shown: Some(|v| format!("x{:.2}", v * GYRO_SCALE_MAX)),
+                },
+            ),
+        );
         switch!(app, "responsive-stick", "More Responsive Controller Aiming", "Right-stick turning grows in a line past the dead zone, not squared: small pushes count. (Stewie's Tweaks bMoreResponsiveControllerAiming)", responsive_stick);
         switch!(app, "faster-pad-orbit", "Faster Controller Camera Circling", "With a controller, the camera circles the player twice as fast while Toggle POV is held. (Stewie's Tweaks bFasterControllerPOVRotate)", faster_pad_orbit);
         switch!(app, "vanity-returns-first", "Vanity Camera Returns to First Person", "A first-person view comes back after the circling camera (idle, Toggle POV held). (Stewie's Tweaks bVanityCamReturnsToFirstPerson)", vanity_returns_first);

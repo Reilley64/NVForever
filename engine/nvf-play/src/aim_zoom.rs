@@ -86,6 +86,19 @@ impl AimZoom {
         self.base
     }
 
+    /// How much smaller the view is now than unzoomed, as the screen sees it:
+    /// tan(field of view now / 2) / tan(unzoomed / 2); 1 unzoomed or before either is
+    /// known. A turn scaled by it moves what is at the middle of the screen as far
+    /// across the screen as it would unzoomed (the Gyro Mouse's real-world turn).
+    pub fn view_ratio(&self) -> f32 {
+        match (self.applied, self.base) {
+            (Some(now), Some(base)) if now > 0.0 && base > 0.0 && now.is_finite() && base.is_finite() => {
+                ((now / 2.0).tan() / (base / 2.0).tan()).clamp(0.01, 1.0)
+            }
+            _ => 1.0,
+        }
+    }
+
     /// How far the view is zoomed for the aim, eased as the field of view moves
     /// ([`zoom_share`] of [`AimZoom::blend`]): 0 unzoomed, 1 at the full zoom. The look's
     /// Aim Sensitivity follows it (`crate::player::aim_scale`).
