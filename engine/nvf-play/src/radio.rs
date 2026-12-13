@@ -10,7 +10,8 @@
 //!   nothing could switch them on otherwise; the player cannot activate an unnamed
 //!   activator].
 //! - **Actors made radios** (SetNPCRadio: Lily's recording, EDE) play like a receiver
-//!   at the actor's position, heard by the station's radio template. The filter the game
+//!   at the actor's position, with no template: 200 to 2,000 units, no static attenuation
+//!   (`NPC_RADIO_MIN`, `NPC_RADIO_MAX`; the original's `fCreatureRadioMin` / `Max`). The filter the game
 //!   puts on lines the actor is not the speaker of is not built.
 //! - **The Pip-Boy radio** (`fnv_game::radio::PipBoyRadio`, scripts' PipBoyRadio and
 //!   PipBoyRadioOff) plays its station at the listener, with no falloff and the song's
@@ -61,10 +62,11 @@
 //!   SetNPCRadio, a radio plays lines whose speaker is someone else]; with neither, the
 //!   line lasts its fitted length in silence.
 //! - **Loudness** [design]: the sound's static attenuation (songs, loops), DJ lines at
-//!   full level; by distance from a receiver or actor the radio template's (the station's
-//!   `INAM`, else the receiver's) minimum and maximum distance and attenuation curve as
-//!   `crate::sfx::distance_gain` uses them; without either template 150 and 1800 units
-//!   (the AMLRadio template's). Receivers and actors are panned as the sound effects are
+//!   full level; from a receiver, the radio template's (the station's `INAM`, else the
+//!   `AMLRadio` record) static attenuation, minimum and maximum distance and attenuation
+//!   curve as `crate::sfx::distance_gain` uses them [observed: references/fnv_decomp,
+//!   `FalloutRadio::UpdateStation` @fnv 0x00834260, `ApplySettingsFromMasterFile`
+//!   @0x0082d400; references/radio-and-mask-audio-comparison.md §A]. Receivers and actors are panned as the sound effects are
 //!   (`crate::sfx::Panned`, `SoundAt`, its gains eased over `crate::sfx::PAN_EASE`); the
 //!   Pip-Boy plays flat, at the listener. A
 //!   receiver is heard only within that maximum distance.
@@ -106,9 +108,22 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Minimum and maximum distance without a radio template [design: AMLRadio's values].
+/// The default radio template's values, for when no `AMLRadio` record is loaded
+/// [observed: FalloutNV.esm SOUN AMLRadio 0x04EC8A: 150 / 1,800 units, 13 dB static,
+/// curve 100/59/27/7/0].
 const DEFAULT_MIN: f32 = 150.0;
 const DEFAULT_MAX: f32 = 1800.0;
+const DEFAULT_STATIC_DB: f32 = 13.0;
+const DEFAULT_CURVE: [f32; 5] = [100.0, 59.0, 27.0, 7.0, 0.0];
+/// The default radio template's editor ID [observed: references/fnv_decomp,
+/// `FalloutRadio::Update` looks it up by this name, falloutradio.cpp:263-264].
+const DEFAULT_TEMPLATE: &str = "AMLRadio";
+/// An actor's radio (SetNPCRadio) has no template: `fCreatureRadioMin` / `Max` (the exe's
+/// defaults), no static attenuation [observed: references/fnv_decomp,
+/// `FalloutRadio::UpdateStation` @fnv 0x00834260; references/radio-and-mask-audio-comparison.md
+/// §A.1.8].
+const NPC_RADIO_MIN: f32 = 200.0;
+const NPC_RADIO_MAX: f32 = 2000.0;
 /// A receiver stops once the player is this many times its maximum distance away.
 const LEAVE: f32 = 1.05;
 /// Seconds a station with nothing to say waits before it asks again.
@@ -441,6 +456,8 @@ pub struct Radio {
     switched: HashMap<u32, u32>,
     /// Destroyed receivers already reported.
     silent: HashSet<u32>,
+    /// The default radio template ([`default_template`]), found once.
+    default_template: Option<Sound>,
     /// The listener's worldspace and position when last outdoors.
     outdoors: Option<(u32, [f32; 3])>,
     /// The Pip-Boy's stations received now (bases, in the list's order), and as logged.
@@ -545,14 +562,32 @@ fn sound_path(s: &Sound) -> Option<String> {
     s.file.as_deref().map(|f| fnv_vfs::normalize(&format!("sound\\{}", f.trim_start_matches(['\\', '/']))))
 }
 
-/// The template a station is heard by from a receiver of base `receiver_base` (or an
-/// actor): the station's, the receiver's, or the default [documented: GECK wiki
-/// Activator: the template "must be applied to Talking Activator to have proper effect"].
-fn template(places: &RadioPlaces, sfx: &Sfx, station: u32, receiver_base: Option<u32>) -> Sound {
-    let base = receiver_base.and_then(|b| places.forms.receivers.get(&b));
-    let id = places.forms.stations.get(&station).and_then(|s| s.template).or_else(|| base.and_then(|b| b.template));
+/// The template a station is heard by from a receiver: the station's own (its INAM), else
+/// the default `AMLRadio`; never the receiver's own, nor the song's sound record. Its
+/// distances, curve and static attenuation set how loud the receiver is [observed:
+/// references/fnv_decomp, `FalloutRadio::UpdateStation` @fnv 0x00834260 and
+/// `FalloutAudio::ApplySettingsFromMasterFile` @0x0082d400;
+/// references/radio-and-mask-audio-comparison.md §A.1.2-3].
+fn template(places: &RadioPlaces, sfx: &Sfx, default: &Sound, station: u32) -> Sound {
+    let id = places.forms.stations.get(&station).and_then(|s| s.template);
     let found = id.and_then(|id| sfx.forms.sounds.get(&FormId(id))).filter(|s| s.max_distance > 0.0);
-    found.cloned().unwrap_or(Sound { min_distance: DEFAULT_MIN, max_distance: DEFAULT_MAX, ..Sound::default() })
+    found.cloned().unwrap_or_else(|| default.clone())
+}
+
+/// The default radio template: the loaded `AMLRadio` record, else its FalloutNV.esm values.
+fn default_template(sfx: &Sfx) -> Sound {
+    sfx.forms
+        .sounds
+        .values()
+        .find(|s| s.max_distance > 0.0 && s.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(DEFAULT_TEMPLATE)))
+        .cloned()
+        .unwrap_or(Sound {
+            min_distance: DEFAULT_MIN,
+            max_distance: DEFAULT_MAX,
+            static_attenuation_db: DEFAULT_STATIC_DB,
+            attenuation_curve: Some(DEFAULT_CURVE),
+            ..Sound::default()
+        })
 }
 
 fn name(places: &RadioPlaces, station: u32) -> String {
@@ -899,8 +934,9 @@ fn play(
         }
     }
     let receivers = if settings.play && table.is_none() { places.receivers.get(&space).map_or(&[][..], Vec::as_slice) } else { &[] };
+    let default = radio.default_template.get_or_insert_with(|| default_template(&sfx)).clone();
     for r in receivers {
-        let t = template(&places, &sfx, r.station, Some(r.base));
+        let t = template(&places, &sfx, &default, r.station);
         // The nearer listener's distance (split screen's player 2 too).
         let d = heard_distance(eye, second, r.position);
         let playing = radio.playing.contains_key(&r.ref_id);
@@ -919,7 +955,8 @@ fn play(
         if !on || !sim.world.is_enabled(id).unwrap_or(!r.initially_disabled) || !places.station_ref.contains_key(&r.station) {
             continue;
         }
-        heard.push((r.ref_id, r.station, heard_gain(&t, eye, second, r.position), false, Some(r.position)));
+        // The template's static attenuation too (module notes, `template`).
+        heard.push((r.ref_id, r.station, heard_gain(&t, eye, second, r.position) * crate::sfx::static_gain(&t), false, Some(r.position)));
     }
     if settings.play && table.is_none() {
         for (&actor, &station_ref) in &rt.game.radio.npc_radios {
@@ -930,7 +967,7 @@ fn play(
                 (Space::World(w), Some(cell)) => pw.index.cells.get(&cell.0).and_then(|c| c.world) == Some(w),
                 _ => false,
             };
-            let t = template(&places, &sfx, base, None);
+            let t = Sound { min_distance: NPC_RADIO_MIN, max_distance: NPC_RADIO_MAX, ..Sound::default() };
             let d = heard_distance(eye, second, s.pos);
             if !here || !s.enabled() || d >= t.max_distance {
                 continue;
