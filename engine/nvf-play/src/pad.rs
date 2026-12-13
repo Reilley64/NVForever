@@ -1148,6 +1148,20 @@ impl MenuKeys {
 
 /// Start: Esc, always.
 const ALWAYS: [(GamepadButton, KeyCode); 1] = [(GamepadButton::Start, KeyCode::Escape)];
+/// The "How many?" prompts' own buttons (`crate::menu::quantity_keys`, the recipe menu's in
+/// `crate::crafting`): LB takes ten away and RB adds ten (Page Down and Page Up), left to
+/// right as the D-pad steps one; X takes the most and confirms (End, then Enter: the
+/// prompts read End before their Ok) [design: the owner's request 2026-12-13; the
+/// original's LB / RB jump a quarter of the stack, `QuantityMenu::Create` @fnv 0x007aba00
+/// and `quantity_menu.xml`'s user4, and its X does nothing there]. LT and RT keep the
+/// shared Page Up and Page Down, A (Enter) confirms the amount shown, B (Esc) cancels.
+const QUANTITY_BUTTONS: [(GamepadButton, KeyCode); 4] = [
+    (GamepadButton::LeftTrigger, KeyCode::PageDown),
+    (GamepadButton::RightTrigger, KeyCode::PageUp),
+    (GamepadButton::West, KeyCode::End),
+    (GamepadButton::West, KeyCode::Enter),
+];
+
 /// In a menu.
 const IN_MENUS: [(GamepadButton, KeyCode); 10] = [
     (GamepadButton::DPadUp, KeyCode::ArrowUp),
@@ -1201,6 +1215,7 @@ pub(crate) struct MenuPages<'w> {
     poker: Option<Res<'w, crate::poker::PokerScreen>>,
     stats: Option<Res<'w, crate::pipboy::stats::StatsView>>,
     items: Option<Res<'w, crate::menu::ActiveMenu>>,
+    recipe: Option<Res<'w, crate::crafting::RecipeMenu>>,
     hotkey: Option<Res<'w, crate::pipboy::hotkey_panel::HotkeyHold>>,
     tweaks: Option<Res<'w, crate::tweaks::TweakSettings>>,
 }
@@ -1215,6 +1230,17 @@ impl MenuPages<'_> {
     /// stick steps the chosen limb (`crate::pipboy::stats::StatsView::step_limb`).
     fn cnd_open(&self, at: MenuAt) -> bool {
         at.code == Some(fnv_game::game::menus::STATS) && at.tab == 0 && self.stats.as_ref().is_some_and(|s| s.status == 0)
+    }
+
+    /// Whether the "How many?" prompt is open over an item menu.
+    fn quantity_open(&self) -> bool {
+        self.items.as_ref().is_some_and(|a| a.0.as_ref().is_some_and(|m| m.quantity.is_some()))
+    }
+
+    /// Whether a "How many?" prompt is open, over an item menu or the recipe menu
+    /// (`crate::crafting`), for [`QUANTITY_BUTTONS`].
+    fn any_quantity_open(&self) -> bool {
+        self.quantity_open() || self.recipe.as_ref().is_some_and(|r| r.0.as_ref().is_some_and(|o| o.quantity.is_some()))
     }
 
     /// Where the menus are, the game's top menu being `code`.
@@ -1232,7 +1258,7 @@ impl MenuPages<'_> {
             // "How many?" over an item menu: the D-pad steps the amount, LT and RT by ten, A
             // is Ok and B Cancel, its keys through the shared buttons, not the menu's own
             // (the container's D-pad changes the category) [design, #1827].
-            || self.items.as_ref().is_some_and(|a| a.0.as_ref().is_some_and(|m| m.quantity.is_some()));
+            || self.quantity_open();
         let tab = if help { HELP_PAGE } else { self.pip.as_ref().map_or(0, |p| p.tab()) };
         let rad = code == Some(fnv_game::game::menus::STATS) && tab == 0 && self.stats.as_ref().is_some_and(|s| s.status == 1);
         MenuAt { code, tab: if rad { STATS_RAD } else { tab } }
@@ -1392,7 +1418,13 @@ pub(crate) fn menu_keys(
         let panel = in_menu && at.code == Some(fnv_game::game::menus::INVENTORY) && at.tab != HELP_PAGE
             && (pages.hotkey.as_ref().is_some_and(|h| h.controller.is_some()) || pads.iter().any(|g| g.just_pressed(GamepadButton::RightTrigger)));
         if !panel {
-            let own = if in_menu { menu_buttons_with(at, pages.wasd()) } else { &[] };
+            let own: &[(GamepadButton, KeyCode)] = if !in_menu {
+                &[]
+            } else if pages.any_quantity_open() {
+                &QUANTITY_BUTTONS
+            } else {
+                menu_buttons_with(at, pages.wasd())
+            };
             let shared = ALWAYS.iter().chain(if in_menu { IN_MENUS.iter() } else { [].iter() }).filter(|(b, _)| !own.iter().any(|(o, _)| o == b));
             for (b, k) in own.iter().chain(shared) {
                 let down = if mk.held.contains(k) { pads.iter().any(|g| g.pressed(*b)) } else { pads.iter().any(|g| g.just_pressed(*b)) };
