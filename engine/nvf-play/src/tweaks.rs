@@ -2100,6 +2100,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "vats-ignore-non-explosive", "V.A.T.S. Ignores Non-Explosive Projectiles", "With Target Projectiles in V.A.T.S., only projectiles with an explosion can be marked. (Stewie's Tweaks bVATSIgnoreNonExplosiveProjectiles)", game.vats_ignore_non_explosive);
         switch!(app, "vats-burst-stops-on-kill", "V.A.T.S. Burst Stops on a Kill", "The rest of a burst in V.A.T.S. is not fired once its target is dead. (Stewie's Tweaks bVATSStopBurstIfTargetDead)", game.vats_burst_stops_on_kill);
         switch!(app, "repair-needs-weapon-skill", "Repair Needs the Weapon's Skill", "The player can repair a weapon only with Repair at least the weapon's skill requirement. (Stewie's Tweaks bRepairRequiresWeaponSkill)", game.repair_needs_weapon_skill);
+        switch!(app, "fo3-repair", "Fallout 3 Repair Cap", "Pip-Boy repairs stop at a cap set by Repair: 40% at 0, 70% at 50, full at 100. Repair kits and vendors are unchanged. (JIP LN bEnableFO3Repair)", game.fo3_repair);
         add_choice_list(
             app,
             Setting {

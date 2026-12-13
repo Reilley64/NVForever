@@ -741,6 +741,7 @@ pub const SECTIONS: &[Section] = &[
             "tweak-keep-broken-equipped",
             "tweak-no-poison-confirm",
             "tweak-repair-needs-weapon-skill",
+            "tweak-fo3-repair",
             "tweak-unequip-broken-armor",
             "tweak-stack-figures",
         ],

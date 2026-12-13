@@ -46,7 +46,7 @@ use crate::script::ScriptState;
 use crate::sim::SimState;
 use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
 use bevy::prelude::*;
-use fnv_game::repair::{gain_percent, hint, kit_condition, merged_condition, repairs_with, Gear, MergeSettings, SHOWN_FULL};
+use fnv_game::repair::{gain_percent, hint, kit_condition, merged_condition, repairs_with, skill_needed, Gear, MergeSettings, SHOWN_FULL};
 use fnv_sim::forms::{BaseData, FormStore, ItemKind};
 use fnv_sim::inventory::{Extra, Pick};
 use fnv_sim::{FormId, World};
@@ -178,6 +178,27 @@ impl Session {
             merged_condition(&self.settings, self.offer.condition, part.condition, self.skill)
         }
     }
+
+    /// Under the player's Fallout 3 repair tweak, the chosen part gains the item nothing
+    /// at this skill: the Repair skill it would need, else `None`.
+    pub fn capped(&self) -> Option<i32> {
+        let part = self.selected.checked_sub(1).and_then(|i| self.offer.parts.get(i))?;
+        (self.settings.skill_cap && !part.kit && self.after(part) <= self.offer.condition + 1e-6)
+            .then(|| skill_needed(&self.settings, self.offer.condition, part.condition))
+    }
+}
+
+/// Whether an item at `condition` is at the Fallout 3 repair tweak's `cap` (to the shown
+/// percent): nothing but a repair kit takes it further.
+pub fn at_cap(condition: f32, cap: f32) -> bool {
+    condition >= cap - 0.005
+}
+
+/// The merge settings from the load order, with the player's Fallout 3 repair tweak.
+fn merge_settings(sim: &SimState, script: Option<&ScriptState>) -> MergeSettings {
+    let mut s = MergeSettings::from_settings(|n| sim.forms.setting_f32(n));
+    s.skill_cap = script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.fo3_repair);
+    s
 }
 
 /// A part: a unit group of the player's inventory that can go into the item.
@@ -318,6 +339,14 @@ pub fn current(active: &ActiveMenu, sim: &mut SimState, script: Option<&ScriptSt
         None => o,
     });
     let o = tweak_order(o, script);
+    // The Fallout 3 repair tweak: at or above the cap only repair kits are left, which the
+    // cap does not touch.
+    let o = o.map(|mut o| {
+        if m.repair_cap.is_some_and(|cap| at_cap(o.condition, cap)) {
+            o.parts.retain(|p| p.kit);
+        }
+        o
+    });
     // The player's tweak keeps things on a hotkey out of the parts [design: docs/design/tweaks.md].
     if !m.hide_hotkeyed_repair {
         return o;
@@ -411,6 +440,19 @@ pub fn keys(
         }
     }
     let mut script = script.map(|s| s.into_inner());
+    // The Fallout 3 repair tweak: the cap at the player's Repair skill now, for the ITEMS
+    // page's Repair hint and R (`current`).
+    let cap = if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.fo3_repair) {
+        let skill = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map_or(0.0, |rt| crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::REPAIR)) as f32);
+        Some(fnv_game::repair::skill_cap(&merge_settings(&sim, script.as_deref()), skill))
+    } else {
+        None
+    };
+    if active.0.as_ref().is_some_and(|m| m.repair_cap != cap) {
+        if let Some(m) = active.0.as_mut() {
+            m.repair_cap = cap;
+        }
+    }
     for request in mobile {
         use crate::maintenance_touch::Action;
         let step = match request.action { Action::Select(i) => RepairInput::Hover(i), Action::Confirm => RepairInput::Use, Action::Cancel => RepairInput::Cancel, Action::Scroll(_) => RepairInput::Hover(usize::MAX) };
@@ -434,7 +476,7 @@ pub fn keys(
                 continue;
             }
             let skill = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map_or(0.0, |rt| crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::REPAIR)) as f32);
-            let settings = MergeSettings::from_settings(|n| sim.forms.setting_f32(n));
+            let settings = merge_settings(&sim, script.as_deref());
             if let Some(s) = repair.0.as_mut() {
                 if s.skill != skill || s.settings != settings { s.skill = skill; s.settings = settings; continue; }
             }
@@ -469,12 +511,18 @@ pub fn keys(
                     }
                     info!("pipboy repair: preview of {} (tweak): {}", o.name, o.parts.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", "));
                     let skill = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map_or(0.0, |rt| crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::REPAIR)) as f32);
-                    let settings = MergeSettings::from_settings(|n| sim.forms.setting_f32(n));
+                    let settings = merge_settings(&sim, script.as_deref());
                     repair.0 = Some(Session { offer: o, skill, settings, first: 0, selected: 0, preview: true });
                     continue;
                 }
                 if !o.usable() {
-                    info!("pipboy repair: {} at {}%: nothing to repair it with{}", o.name, fnv_combat::condition::percent(o.condition), if o.condition >= SHOWN_FULL { " (full condition)" } else { "" });
+                    let capped = active.0.as_ref().and_then(|m| m.repair_cap).filter(|cap| at_cap(o.condition, *cap) && o.condition < SHOWN_FULL);
+                    let why = match capped {
+                        Some(cap) => format!(" (at the Repair cap, {}%; tweak)", fnv_combat::condition::percent(cap)),
+                        None if o.condition >= SHOWN_FULL => " (full condition)".to_string(),
+                        None => String::new(),
+                    };
+                    info!("pipboy repair: {} at {}%: nothing to repair it with{why}", o.name, fnv_combat::condition::percent(o.condition));
                     sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
                     continue;
                 }
@@ -494,7 +542,7 @@ pub fn keys(
                     skill,
                     o.parts.iter().map(|p| format!("{} {}%", p.name, fnv_combat::condition::percent(p.condition))).collect::<Vec<_>>().join(", ")
                 );
-                let settings = MergeSettings::from_settings(|n| sim.forms.setting_f32(n));
+                let settings = merge_settings(&sim, script.as_deref());
                 repair.0 = Some(Session { offer: o, skill, settings, first: 0, selected: 0, preview: false });
             }
             (None, _) => {}
@@ -514,6 +562,15 @@ pub fn keys(
                 repair.0 = None;
             }
             (Some(_), RepairInput::Open) => {}
+            (Some(s), RepairInput::Use) if s.capped().is_some() => {
+                let need = s.capped().unwrap_or(101);
+                if need > 100 {
+                    info!("pipboy repair: {} is at the most Repair can take it (tweak)", s.offer.name);
+                } else {
+                    info!("pipboy repair: {} needs Repair {need} to gain anything (tweak), the player has {:.0}", s.offer.name, s.skill);
+                }
+                sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
+            }
             (Some(s), RepairInput::Use) if s.preview => {
                 info!("pipboy repair: a preview repairs nothing (tweak)");
                 sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
@@ -680,6 +737,14 @@ pub fn draw_list(p: &mut ChildSpawnerCommands, c: &mut Ctx, s: &Session, combat:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_item_at_the_fallout_3_repair_cap_takes_only_kits() {
+        assert!(super::at_cap(0.70, 0.70));
+        assert!(super::at_cap(0.698, 0.70), "within the shown percent");
+        assert!(super::at_cap(0.85, 0.70));
+        assert!(!super::at_cap(0.60, 0.70));
+    }
 
     use fnv_sim::forms::{BaseForm, Item};
 

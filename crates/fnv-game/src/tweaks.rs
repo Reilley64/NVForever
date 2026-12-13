@@ -529,6 +529,9 @@ pub struct Tweaks {
     /// `bRepairRequiresWeaponSkill`: the player repairs a weapon only with Repair at
     /// least its skill requirement.
     pub repair_needs_weapon_skill: bool,
+    /// JIP LN `bEnableFO3Repair`: a Pip-Boy repair never takes an item past the player's
+    /// Repair skill cap (`fnv_game::repair::skill_cap`), as in Fallout 3.
+    pub fo3_repair: bool,
     /// `bHideUnknownNPCNames`: the prompt names no one who has not spoken to the player.
     pub hide_unknown_names: bool,
     /// `bShowUsePasswordOnTerminalsWithNote`: a locked terminal the player holds the
@@ -1109,6 +1112,7 @@ impl Default for Tweaks {
             vats_ignore_non_explosive: false,
             vats_auto_head: false,
             repair_needs_weapon_skill: false,
+            fo3_repair: false,
             hide_unknown_names: false,
             terminal_password_prompt: false,
             lockpick_move_keys: false,
