@@ -1395,7 +1395,10 @@ pub(crate) fn mouse_look(
     // mouse).
     // With the player's Keyboard and Mouse With a Controller tweak, a mouse that moves
     // looks as the mouse does [design: docs/design/tweaks.md].
-    let mouse_too = crate::bindings::keys_with_pad() && motion.delta != Vec2::ZERO;
+    // The player's Gyro Mouse tweak: with the controller in use, the mouse (Steam Input's
+    // gyro) adds its turn to the stick's below instead of taking the frame over.
+    let gyro_mouse = bindings.device == crate::bindings::InputDevice::Controller && tweaks.as_ref().is_some_and(|t| t.gyro_mouse);
+    let mouse_too = crate::bindings::keys_with_pad() && motion.delta != Vec2::ZERO && !gyro_mouse;
     let (delta, s) = if bindings.device == crate::bindings::InputDevice::Controller && !mouse_too {
         let v = crate::pad::stick(&pads, false);
         // The player's tweak: the turn grows straight with the push past the dead zone,
@@ -1462,6 +1465,13 @@ pub(crate) fn mouse_look(
         aim_scale(bindings.aim_sensitivity(), ads.as_deref().map_or(0.0, crate::aim_zoom::AimZoom::share))
     };
     let s = s * aim_mult;
+    // The Gyro Mouse tweak's turn, radians, mixed with the stick's as sensor radians are.
+    let gyro_radians = gyro_radians + if gyro_mouse && !dialogue && mouse_delta != Vec2::ZERO {
+        let d = switches.as_deref().map_or(mouse_delta, |s| s.look(mouse_delta));
+        gyro_mouse_radians(d, bindings.mouse_sensitivity, bindings.aim_sensitivity(), ads.as_deref())
+    } else {
+        Vec2::ZERO
+    };
     let (delta, s, inv) = if gyro_radians != Vec2::ZERO {
         // Invert device counts before mixing: gyro has its own independent signs.
         let device = Vec2::new(delta.x, if bindings.invert_y { -delta.y } else { delta.y });
@@ -1541,6 +1551,13 @@ pub fn vertical_scaled(delta: Vec2, vertical: f32) -> Vec2 {
 }
 
 /// What the look's radians per count are multiplied by for `aim`, the Controls tab's Aim
+/// The Gyro Mouse tweak's turn (radians, mouse signs: x right, y down) for mouse counts
+/// `d`: as the mouse turns, the game's mouse sensitivity and the Aim Sensitivity by the
+/// zoom's share [design].
+pub(crate) fn gyro_mouse_radians(d: Vec2, mouse_sensitivity: f32, aim_sensitivity: f32, zoom: Option<&crate::aim_zoom::AimZoom>) -> Vec2 {
+    d * mouse_sensitivity * aim_scale(aim_sensitivity, zoom.map_or(0.0, crate::aim_zoom::AimZoom::share))
+}
+
 /// Sensitivity of the device in use, with the view `zoomed` of the way to the aim's zoom
 /// (`crate::aim_zoom::AimZoom::share`: 0 unzoomed, 1 down the sights or through a scope)
 /// [design: owner 2026-11-15]. Exactly 1 unzoomed, and at an Aim Sensitivity of 1 (the
@@ -3033,6 +3050,15 @@ mod tests {
             assert_eq!(h, h1);
             assert!(((p - 0.1) - (p1 - 0.1) / 2.0).abs() < 1e-6, "{p} {p1}");
         }
+    }
+
+    #[test]
+    fn the_gyro_mouse_turns_as_the_mouse_does_and_adds_to_the_stick() {
+        let d = Vec2::new(100.0, -50.0);
+        // Unzoomed: the mouse sensitivity alone.
+        assert!((gyro_mouse_radians(d, 0.002, 0.5, None) - Vec2::new(0.2, -0.1)).length() < 1e-6);
+        // No motion, no turn.
+        assert_eq!(gyro_mouse_radians(Vec2::ZERO, 0.002, 0.5, None), Vec2::ZERO);
     }
 
     /// Owner 2026-11-15: the Aim Sensitivity scales the look by how far the view is zoomed

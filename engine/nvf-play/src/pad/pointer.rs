@@ -85,6 +85,12 @@ pub fn step(p: PadPointer, f: Frame) -> PadPointer {
     }
 }
 
+/// The mouse travel that counts toward waking the pointer: none while the Gyro Mouse tweak
+/// takes the mouse's motion as the controller's gyro.
+pub fn wake_travel(travel: f32, gyro_mouse: bool) -> f32 {
+    if gyro_mouse { 0.0 } else { travel }
+}
+
 /// Keep [`PadPointer`] from the device and this frame's mouse and controller input; runs
 /// after the device is chosen (`super::device::automatic`) and before anything reads the
 /// pointer (UI focus, picking, the Pip-Boy's pointer). Logs each change.
@@ -98,6 +104,7 @@ pub fn follow(
     mut pointer: ResMut<PadPointer>,
     mut before: Local<Option<InputDevice>>,
     mut pushed: Local<std::collections::HashMap<Entity, [bool; 2]>>,
+    tweaks: Option<Res<crate::tweaks::TweakSettings>>,
 ) {
     let device = bindings.map_or(InputDevice::KeyboardMouse, |b| b.device);
     let controller = device == InputDevice::Controller;
@@ -114,6 +121,11 @@ pub fn follow(
     *pushed = next_pushed;
     let pad = pads.iter().any(|(_, g)| g.get_just_pressed().next().is_some()) || stick_edge;
     let travel: f32 = moved.read().map(|m| m.delta.map_or(0.0, |d| d.length())).sum();
+    // The player's Gyro Mouse tweak: with the controller in use the mouse's motion is the
+    // gyro, so it wakes no pointer (a button or the wheel still does); a list rebuilt under
+    // a sleeping pointer keeps its place, as the original's mouse-over does nothing with a
+    // controller (`ListBox::RestoreListState`, references/fnv_decomp bartermenu.cpp).
+    let travel = wake_travel(travel, controller && tweaks.as_ref().is_some_and(|t| t.gyro_mouse));
     let wheeled = wheel.read().count() > 0;
     let mouse_used = wheeled || mouse.get_just_pressed().next().is_some();
     let next = step(*pointer, Frame { controller, became_controller, pad, travel, mouse_used });
@@ -147,6 +159,16 @@ mod tests {
         assert!(!awake.asleep());
         assert!(step(awake, pad_frame()).asleep(), "a button press puts it back to sleep");
         assert!(!step(awake, Frame { controller: true, ..Frame::default() }).asleep(), "a quiet frame changes nothing");
+    }
+
+    #[test]
+    fn the_gyro_mouse_moves_wake_no_pointer() {
+        let asleep = PadPointer { asleep: true, travel: 0.0 };
+        let gyro = Frame { controller: true, travel: wake_travel(500.0, true), ..Frame::default() };
+        assert!(step(asleep, gyro).asleep(), "gyro motion leaves it asleep");
+        let click = Frame { controller: true, travel: wake_travel(500.0, true), mouse_used: true, ..Frame::default() };
+        assert!(!step(asleep, click).asleep(), "a mouse button still wakes it");
+        assert_eq!(wake_travel(9.0, false), 9.0);
     }
 
     #[test]
