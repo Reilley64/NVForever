@@ -304,9 +304,8 @@ fn educated_adds_two_skill_points_a_level() {
     assert_eq!(sheet.points, base + 2);
 }
 
-/// #8353: a skill a worn item or a chem raises for now (its temporary modifier) opens the
-/// level-up menu at the boosted value, but its "+" and the points it keeps go by its
-/// permanent value.
+/// #8353: a temporary boost must not consume permanent skill points. This fork
+/// shows the permanent value on the row as well.
 #[test]
 fn a_temporarily_boosted_skill_still_takes_points() {
     let f = fixture();
@@ -317,8 +316,22 @@ fn a_temporarily_boosted_skill_still_takes_points() {
     assert_eq!(sheet.permanent[i], before, "nothing boosts it yet");
     g.extra.entry(FormId::PLAYER_REF).or_default().av_temporary.insert(skill, 10.0);
     let mut sheet = fnv_game::levelup::SkillSheet::of_player(&mut g, 3);
-    assert_eq!((sheet.start[i], sheet.permanent[i]), (before + 10, before));
+    assert_eq!((sheet.start[i], sheet.permanent[i]), (before, before));
     assert!(sheet.raise(i));
-    assert_eq!(sheet.value(i), (before + 11).min(100));
+    assert_eq!(sheet.value(i), (before + 1).min(100));
     assert_eq!(sheet.gains(), vec![(skill, 1)]);
+}
+
+/// The level-up menu shows each skill's permanent value: what gear, chems and magazines
+/// add (the temporary modifier) is left out, as LevelUpMenu::InitLists reads
+/// GetPermanentActorValue (references/fnv_decomp @fnv 0x00785540).
+#[test]
+fn the_level_up_menu_shows_permanent_skill_values() {
+    let f = fixture();
+    let mut g = game(&f);
+    let skills = fnv_game::levelup::menu_skills(&g);
+    let before = fnv_game::levelup::SkillSheet::of_player(&mut g, 3).start;
+    g.extra.entry(FormId::PLAYER_REF).or_default().av_temporary.insert(skills[0], 10.0);
+    let sheet = fnv_game::levelup::SkillSheet::of_player(&mut g, 3);
+    assert_eq!(sheet.start, before, "a +10 from gear is not on the level-up sheet");
 }

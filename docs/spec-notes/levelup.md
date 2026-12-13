@@ -50,10 +50,8 @@ pieces with the character-creation menus (chargen.md).
   chems and other enhancers, and the points added; points that would pass 100 are kept
   aside and add nothing. Left/right held repeats on a row. The rows and arrows click
   `UIMenuPrevNext`.
-- [hypothesis, #8353; observer check 8353-levelup-boosted-skill] NVForever shows a row at
-  its current value (items and chems included) but lets its "+" and its points go by the
-  skill's permanent value: a skill at 90 with a +10 item shows 100 and still takes 10
-  points into its permanent value (a player's report says the original allows this).
+- The fork displays the permanent value and uses it for the "+" and points kept
+  (#8353). A skill at 90 with a +10 item shows 90 and still takes 10 points.
 - Perk list: x −15, y 60, 470 × 676; a row's name at 45, 20 wrapping at 360 and a small
   square (25, at 15, 17.5) when taken; rows click `UIMenuPrevNext`.
 - The chosen row's picture: 400 square at 520, 0. A 64-square "badge" picture at 475,
@@ -101,8 +99,8 @@ pieces with the character-creation menus (chargen.md).
   formula with the tag bonus [documented: GECK wiki ActorValue, the player's spent
   points sit on top of the derived base]. So a skill still follows its attribute and
   Luck after levelling, and SetActorValue still replaces the whole.
-- **The values shown** are the skills' current values (effects included), as the file's
-  base + extra; a skill at or over 100 takes no point.
+- **The values shown** exclude temporary effects. A skill at its permanent cap
+  takes no more points.
 - **Perk levels**: every `iLevelsPerPerk` (2) levels: 2, 4, 6 … [hypothesis: counted
   from 0]. The perks page lists every perk (§8). One perk per perk level [observed:
   "CHOOSE 1 PERK" at level 4]. Done adds a rank (`crate::perks::gain_rank`), with its

@@ -111,9 +111,11 @@ pub fn menu_skills(g: &Game) -> Vec<u16> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillSheet {
     pub skills: Vec<u16>,
-    /// Each skill's value when the menu opened: the current value, effects included
-    /// [documented: the row's `_BaseValue` plus `_ExtraValue`, "values added … from
-    /// perks, chems, and other enhancers"].
+    /// Each skill's value when the menu opened: its permanent value, without what gear,
+    /// chems and magazines add [observed: references/fnv_decomp, LevelUpMenu::InitLists
+    /// @fnv 0x00785540 sets the row's `_BaseValue` to GetPermanentActorValue; `_ExtraValue`
+    /// is only what a perk taken in this menu adds, LevelUpMenu::PerkUpdateFunc
+    /// @fnv 0x00786240].
     pub start: Vec<i32>,
     /// The points spent on each skill.
     pub spent: Vec<i32>,
@@ -132,11 +134,7 @@ pub struct SkillSheet {
     pub earlier: Vec<i32>,
     /// Each skill's permanent value (base and permanent modifiers, without what worn
     /// items, chems and other effects add for now). The "+" and the points a row keeps go
-    /// by it: a skill at 90 with a +10 item shows 100 and still takes 10 points, the
-    /// points over 100 on the row "kept aside" [documented: the row's `_OverflowValue`,
-    /// levelup.md §2; hypothesis: the original lets the points reach 100 of the permanent
-    /// value, #8353, observer check 8353-levelup-boosted-skill]. The same as
-    /// [`SkillSheet::start`] for a skill nothing raises for now.
+    /// by it (#8353). The player's sheet uses this for [`SkillSheet::start`] too.
     pub permanent: Vec<i32>,
 }
 
@@ -158,11 +156,10 @@ impl SkillSheet {
     pub fn of_player(g: &mut Game, level: i32) -> SkillSheet {
         let skills = menu_skills(g);
         let tag_mult = setting(g, "iSkillPointsTagSkillMult", 1.0).max(1.0) as i32;
-        let start = skills.iter().map(|&s| actor::actor_value(g, FormId::PLAYER_REF, s).unwrap_or(0.0).round() as i32).collect();
+        // GetPermanentActorValue floors (PlayerCharacter::GetPermanentActorValue @fnv 0x0093ad30).
+        let start = skills.iter().map(|&s| actor::permanent_value(g, FormId::PLAYER_REF, s).unwrap_or(0.0).floor() as i32).collect();
         let per_point = skills.iter().map(|s| if g.player.tag_skills.contains(s) { tag_mult } else { 1 }).collect();
-        let permanent: Vec<i32> = skills.iter().map(|&s| actor::permanent_value(g, FormId::PLAYER_REF, s).unwrap_or(0.0).round() as i32).collect();
         let mut sheet = SkillSheet::new(skills, start, per_point, points_for(g, level));
-        sheet.permanent = permanent;
         // The player's tweak: each skill's most is its base and its governing attribute's
         // share and Luck's, at most the cap, tagged skills spared when asked [design: docs/design/tweaks.md].
         let t = g.tweaks.clone();
