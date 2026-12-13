@@ -359,3 +359,33 @@ fn physical_mouse_and_wheel_keep_their_description_target_and_a_later_pure_touch
         assert_eq!(app.world().resource::<StatsView>().desc,if cause==4||cause==6 {9}else{10});
     }
 }
+
+#[test]
+fn cnd_stick_steps_the_limb_across_the_vault_boy() {
+    let (up, down, left, right) = (0, 1, 2, 3);
+    let mut view = StatsView::default();
+    // From the whole body the first push picks the torso.
+    view.step_limb(up);
+    assert_eq!(view.limb, Some(1));
+    // Torso up to the head, down to the torso and on to the right leg (screen left side).
+    view.step_limb(up);
+    assert_eq!(view.limb, Some(0));
+    view.step_limb(up);
+    assert_eq!(view.limb, Some(0), "nothing above the head");
+    view.step_limb(left);
+    assert_eq!(view.limb, Some(3), "the right arm is on the screen's left");
+    view.step_limb(down);
+    assert_eq!(view.limb, Some(5), "under the right arm, the right leg");
+    view.step_limb(right);
+    assert_eq!(view.limb, Some(4), "across to the left leg");
+    view.step_limb(up);
+    assert_eq!(view.limb, Some(1));
+    view.step_limb(right);
+    assert_eq!(view.limb, Some(2), "the left arm is on the screen's right");
+    assert_eq!(hint_pressed(&view, model::STIMPAK, false).unwrap().limb, Some(2));
+    // The step starts from a limb the pointer was left on (as X's cycle does), then the
+    // stick has it.
+    view.hover = Some(Spot::Limb(5));
+    view.step_limb(up);
+    assert_eq!((view.limb, view.hover), (Some(1), None));
+}
