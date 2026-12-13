@@ -346,6 +346,15 @@ pub fn plain_error(world: &World<'_>, e: &SimError) -> String {
 /// negative, so the bits order as the numbers do) and the mod flags.
 pub type Units = (FormId, Option<u32>, u8);
 
+/// A row's identity across a refresh: its units, whether it is put up in a barter, its folder
+/// role and whether it is a live explosive.
+pub(crate) type KeepKey = (Units, bool, Option<FolderRow>, bool);
+
+/// [`KeepKey`] of a row.
+pub(crate) fn row_key(r: &Row) -> KeepKey {
+    (r.units(), r.bartered, r.folder, r.live)
+}
+
 impl Row {
     /// One unit's value before a trade's multiplier: the item's value at its condition
     /// plus what its attached mods add, which the condition does not lower [observed:
@@ -1036,6 +1045,12 @@ pub struct MenuModel {
     /// 1), while the tweak is on: an item at or above it offers no parts but repair kits,
     /// so its Repair hint is dim and R does nothing (`crate::pipboy::repair::current`).
     pub repair_cap: Option<f32>,
+    /// Per side: the row that takes the place of a selected row that went at the last
+    /// [`Self::refresh`] (its stack emptied), named as it stood beside it in the list as shown
+    /// before; `apply_ysi_options` selects it again after its own sort, so ySI's order keeps
+    /// the place too [design: as the original's `ListBox::RestoreListState` keeps the index,
+    /// references/fnv_decomp bartermenu.cpp].
+    pub(crate) after_gone: [Option<KeepKey>; 2],
     /// The items on the hotkeys (base forms), for those tweaks.
     pub hotkeyed: Vec<FormId>,
     /// The ammo the player's carried weapons can fire, listed first in the inventory
@@ -1540,6 +1555,7 @@ impl MenuModel {
             hide_hotkeyed_barter: false,
             hide_hotkeyed_repair: false,
             repair_cap: None,
+            after_gone: [None, None],
             hotkeyed: Vec::new(),
             usable_ammo: Vec::new(),
             ysi_icons: true,
@@ -1604,7 +1620,12 @@ impl MenuModel {
     /// Re-read the inventories from the simulation, keeping each column's selection on
     /// the same row when it is still there (else on the same position).
     pub fn refresh(&mut self, world: &mut World<'_>) -> Result<(), SimError> {
-        let keep = [Side::Container, Side::Player].map(|s| self.selected_row(s).map(|r| (r.units(), r.bartered, r.folder, r.live)));
+        let keep = [Side::Container, Side::Player].map(|s| self.selected_row(s).map(row_key));
+        // The row beside the selected one in the list as shown now: the one after it, or the
+        // one before at the end. A selected row that goes leaves its place to it, as the
+        // original keeps the selection's index [observed: references/fnv_decomp
+        // bartermenu.cpp `ListBox<ItemChange *>::RestoreListState`, `min(saved, count - 1)`].
+        let beside = [Side::Container, Side::Player].map(|s| self.neighbour_key(s));
         let search_keep = [Side::Container, Side::Player].map(|s| self.search.capture(self, s));
         if self.trade.is_some() {
             self.refresh_trade(world)?;
@@ -1696,8 +1717,13 @@ impl MenuModel {
             let rows = &self.lists[i].rows;
             let at = match search_keep[i] {
                 Some(key) => key.find(rows),
-                None => keep[i].and_then(|k| rows.iter().position(|r| (r.units(), r.bartered, r.folder, r.live) == k)),
+                None => keep[i].and_then(|k| rows.iter().position(|r| row_key(r) == k)),
             };
+            // The selected row went (its stack emptied): its neighbour as shown before takes
+            // the selection, here and after ySI's sort.
+            let gone = at.is_none() && keep[i].is_some() && search_keep[i].is_none();
+            self.after_gone[i] = if gone { beside[i] } else { None };
+            let at = at.or_else(|| self.after_gone[i].and_then(|k| rows.iter().position(|r| row_key(r) == k)));
             self.selected[i] = at.unwrap_or(self.selected[i]).min(rows.len().saturating_sub(1));
             self.ensure_visible(side);
         }
@@ -1788,7 +1814,9 @@ impl MenuModel {
         let columns = self.columns();
         for &side in columns {
             let i = side as usize;
-            let keep = self.selected_row(side).map(|r| (r.units(), r.bartered, r.folder, r.live));
+            // After a refresh where the selected row went, its neighbour as shown before
+            // (`after_gone`), not the row the refresh's own order put at its index.
+            let keep = self.after_gone[i].take().or_else(|| self.selected_row(side).map(row_key));
             let rows = &mut self.lists[i].rows;
             let folder_prefix = rows.iter().take_while(|r| r.folder.is_some()).count();
             let items = &mut rows[folder_prefix..];
@@ -2024,6 +2052,18 @@ impl MenuModel {
             .unwrap_or(self.selected[i])
             .min(self.lists[i].rows.len().saturating_sub(1));
         self.ensure_visible(Side::Player);
+    }
+
+    /// The row beside `side`'s selected row in its list as shown now: the next, else the
+    /// previous; `None` with nothing selected or nothing beside it.
+    fn neighbour_key(&self, side: Side) -> Option<KeepKey> {
+        let i = side as usize;
+        let rows = &self.lists[i].rows;
+        let at = self.selected[i];
+        if at >= rows.len() {
+            return None;
+        }
+        rows.get(at + 1).or_else(|| at.checked_sub(1).and_then(|p| rows.get(p))).map(row_key)
     }
 
     /// The barter lists: each side's own rows less what it put up, and what the other
