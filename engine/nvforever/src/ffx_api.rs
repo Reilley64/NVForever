@@ -34,7 +34,6 @@ use ash::vk::{self, Handle};
 use bevy::log::{error, info, warn};
 
 /// A library looked for, and how its upscale context is asked for.
-#[cfg_attr(not(windows), allow(dead_code))] // read only by the Windows loader
 pub(crate) struct Candidate {
     /// Loaded by this bare name, so a tool that hooks the load sees the name it looks for
     /// [observed 2026-11-12: OptiScaler's `LibraryLoad_Hooks.cpp` compares the file name].
@@ -48,10 +47,39 @@ pub(crate) struct Candidate {
 /// The libraries, in the order they are tried; the first that loads is used. FSR SDK 2.x's
 /// loader first (it finds its upscaler library, `amd_fidelityfx_upscaler_vk.dll`, itself),
 /// then SDK 1.x's single library.
+#[cfg(windows)]
 pub(crate) static CANDIDATES: [Candidate; 2] = [
     Candidate { name: nvf_dlss_files::ffx::LOADER_NAME, backend_type: CREATE_CONTEXT_DESC_TYPE_BACKEND_VK, upscaler_version: Some(UPSCALER_VERSION) },
     Candidate { name: "amd_fidelityfx_vk.dll", backend_type: CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_SDK1, upscaler_version: None },
 ];
+
+/// On Linux: a shared library with the same five entry points, beside the executable. AMD
+/// ships none; fsr4up-vk (MIT) builds `amd_fidelityfx_upscaler_vk.so` over AMD's FSR 4 shaders
+/// and takes the SDK 2.x descriptors (references/fsr4-linux-research.md, route a1) [design].
+#[cfg(not(windows))]
+pub(crate) static CANDIDATES: [Candidate; 2] = [
+    Candidate { name: "amd_fidelityfx_upscaler_vk.so", backend_type: CREATE_CONTEXT_DESC_TYPE_BACKEND_VK, upscaler_version: Some(UPSCALER_VERSION) },
+    Candidate { name: "amd_fidelityfx_vk.so", backend_type: CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_SDK1, upscaler_version: None },
+];
+
+/// Whether an SDK 2.x library (FSR 4 where the GPU runs it) is beside the executable, or
+/// downloaded on Windows, and the path is allowed: the device is then made with the features
+/// its ML upscaler needs (`crate::ffx_device`).
+pub(crate) fn sdk2_beside() -> bool {
+    if !*ALLOWED {
+        return false;
+    }
+    let folder = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
+    let Some(folder) = folder else { return false };
+    if folder.join(CANDIDATES[0].name).is_file() {
+        return true;
+    }
+    #[cfg(windows)]
+    if folder.join(nvf_dlss_files::ffx::FOLDER_NAME).join(CANDIDATES[0].name).is_file() {
+        return true;
+    }
+    false
+}
 
 /// `NVF_FFX_API=0` keeps the built-in upscaler whatever is in the folder and whatever the
 /// settings say.
@@ -207,7 +235,7 @@ impl Resource {
 }
 
 /// `ffxApiMessage`: the library's errors (0) and warnings (1).
-pub(crate) type MessageCallback = unsafe extern "C" fn(kind: u32, message: *const u16);
+pub(crate) type MessageCallback = unsafe extern "C" fn(kind: u32, message: *const WChar);
 
 #[repr(C)]
 struct CreateBackendVk {
@@ -343,7 +371,6 @@ pub(crate) type CreateContextFn = unsafe extern "C" fn(context: *mut *mut c_void
 pub(crate) type DestroyContextFn = unsafe extern "C" fn(context: *mut *mut c_void, allocator: *const c_void) -> ReturnCode;
 pub(crate) type DispatchFn = unsafe extern "C" fn(context: *mut *mut c_void, desc: *const Header) -> ReturnCode;
 
-#[cfg(windows)]
 type QueryFn = unsafe extern "C" fn(context: *mut *mut c_void, desc: *mut Header) -> ReturnCode;
 
 /// The loaded library and the entry points called. It stays loaded for the life of the process.
@@ -360,8 +387,12 @@ pub(crate) struct Library {
     pub(crate) dispatch: DispatchFn,
     #[cfg(windows)]
     _downloaded: Option<nvf_dlss_files::ffx::Bundle>,
-    #[cfg(windows)]
+    /// `ffxQuery`, for the provider's version: always on Linux, for the downloaded pair on
+    /// Windows.
     query: Option<QueryFn>,
+    /// The shared library, kept loaded for the life of the process.
+    #[cfg(not(windows))]
+    _library: libloading::Library,
 }
 
 static LIBRARY: std::sync::LazyLock<Option<Library>> = std::sync::LazyLock::new(|| {
@@ -411,7 +442,6 @@ pub(crate) fn give_up(why: &str) {
 enum LoadError {
     /// No such file in the executable's folder: the usual case.
     NotThere,
-    #[cfg_attr(not(windows), allow(dead_code))] // only the Windows loader can fail
     Failed(String),
 }
 
@@ -585,27 +615,66 @@ pub(crate) mod sys {
 mod sys {
     use super::{Candidate, Library, LoadError};
 
-    /// AMD's library is a Windows DLL.
-    pub(super) fn load(_candidate: &Candidate) -> Result<Library, LoadError> {
-        Err(LoadError::NotThere)
+    /// Loads a library that is in the executable's folder, and only then, by its full path:
+    /// no search of `LD_LIBRARY_PATH` or the system's folders for it.
+    pub(super) fn load(candidate: &Candidate) -> Result<Library, LoadError> {
+        let path = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(candidate.name)));
+        let Some(path) = path.filter(|path| path.is_file()) else {
+            return Err(LoadError::NotThere);
+        };
+        // SAFETY: the library's initialisers run; the file is the player's, beside the
+        // executable, as on Windows.
+        let library = unsafe { libloading::Library::new(&path) }.map_err(|e| LoadError::Failed(e.to_string()))?;
+        // SAFETY: the names are the five API entry points, of the signatures declared above
+        // [documented: SDK 2.4.0 ffx_api.h].
+        unsafe {
+            let create_context = *library.get::<super::CreateContextFn>(b"ffxCreateContext\0").map_err(|e| LoadError::Failed(e.to_string()))?;
+            let destroy_context = *library.get::<super::DestroyContextFn>(b"ffxDestroyContext\0").map_err(|e| LoadError::Failed(e.to_string()))?;
+            library.get::<unsafe extern "C" fn()>(b"ffxConfigure\0").map_err(|e| LoadError::Failed(e.to_string()))?;
+            let query = *library.get::<super::QueryFn>(b"ffxQuery\0").map_err(|e| LoadError::Failed(e.to_string()))?;
+            let dispatch = *library.get::<super::DispatchFn>(b"ffxDispatch\0").map_err(|e| LoadError::Failed(e.to_string()))?;
+            Ok(Library {
+                name: candidate.name,
+                backend_type: candidate.backend_type,
+                upscaler_version: candidate.upscaler_version,
+                path: path.display().to_string(),
+                create_context,
+                destroy_context,
+                dispatch,
+                query: Some(query),
+                _library: library,
+            })
+        }
     }
 
+    /// No download on Linux: AMD ships no Linux library.
     pub(super) fn load_downloaded() -> Result<Library, LoadError> {
         Err(LoadError::NotThere)
     }
 }
 
+/// C's `wchar_t`: UTF-16 on Windows, UTF-32 elsewhere.
+#[cfg(windows)]
+type WChar = u16;
+#[cfg(not(windows))]
+type WChar = u32;
+
 /// The library's own messages, a few of them: a fault that repeats would fill the log.
-unsafe extern "C" fn message(kind: u32, text: *const u16) {
+unsafe extern "C" fn message(kind: u32, text: *const WChar) {
     static SAID: AtomicU32 = AtomicU32::new(0);
     if text.is_null() || SAID.fetch_add(1, Ordering::Relaxed) >= 24 {
         return;
     }
-    // SAFETY: a null-terminated wide string [documented: ffx_api.h `ffxApiMessage`]; read up to
-    // a bound in case it is not.
+    // SAFETY: a null-terminated wide string [documented: ffx_api.h `ffxApiMessage`, `wchar_t`];
+    // read up to a bound in case it is not.
     let text = unsafe {
         let length = (0..1024).take_while(|&at| *text.add(at) != 0).count();
-        String::from_utf16_lossy(std::slice::from_raw_parts(text, length))
+        let units = std::slice::from_raw_parts(text, length);
+        #[cfg(windows)]
+        let text = String::from_utf16_lossy(units);
+        #[cfg(not(windows))]
+        let text: String = units.iter().map(|&c| char::from_u32(c).unwrap_or('\u{fffd}')).collect();
+        text
     };
     if kind == 0 {
         error!("FidelityFX API: {text}");
@@ -697,9 +766,9 @@ struct CreateDescs {
     backend: CreateBackendVk,
 }
 
-/// Diagnostic for the pinned SDK 2.4.0 API. Its provider can differ by GPU.
-#[cfg(windows)]
-fn log_downloaded_provider(query: QueryFn, context: &mut *mut c_void) {
+/// Diagnostic for the SDK 2.x API: the provider the library chose for this GPU (FSR 4's
+/// `4.1.2…` or FSR 3's `3.1.6`).
+fn log_provider(library: &Library, query: QueryFn, context: &mut *mut c_void) {
     // [documented: AMD FidelityFX SDK v2.4.0, api/include/ffx_api.h]
     #[repr(C)]
     struct ProviderVersion {
@@ -719,7 +788,7 @@ fn log_downloaded_provider(query: QueryFn, context: &mut *mut c_void) {
     if result == RETURN_OK && !version.version_name.is_null() {
         // SAFETY: the SDK returns a NUL-terminated provider name on success.
         let name = unsafe { std::ffi::CStr::from_ptr(version.version_name) };
-        info!("FSR: downloaded AMD FidelityFX SDK 2.4.0 initialized provider {}", name.to_string_lossy());
+        info!("FSR: {} initialized provider {}", library.name, name.to_string_lossy());
     }
 }
 
@@ -782,9 +851,8 @@ impl Upscaler {
         if !missing.is_empty() {
             info!("FSR: the FidelityFX API library asked for Vulkan functions this device does not have and did not call them: {missing}");
         }
-        #[cfg(windows)]
         if let Some(query) = library.query {
-            log_downloaded_provider(query, &mut context);
+            log_provider(library, query, &mut context);
         }
         Ok(Self { library, context, _descs: descs, device: device.clone() })
     }
@@ -908,8 +976,9 @@ mod tests {
         assert_eq!(CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION, (0x0001_0000 & 0x00ff_0000) | (0x0b & !0x00ff_0000u64));
         assert_eq!(UPSCALER_VERSION, 0x0100_1002, "4.1.2");
         let [sdk2, sdk1] = &CANDIDATES;
-        assert_eq!((sdk2.name, sdk2.backend_type, sdk2.upscaler_version), ("amd_fidelityfx_loader_vk.dll", 0x0100_0003, Some(UPSCALER_VERSION)));
-        assert_eq!((sdk1.name, sdk1.backend_type, sdk1.upscaler_version), ("amd_fidelityfx_vk.dll", 0x3, None));
+        let (two, one) = if cfg!(windows) { ("amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_vk.dll") } else { ("amd_fidelityfx_upscaler_vk.so", "amd_fidelityfx_vk.so") };
+        assert_eq!((sdk2.name, sdk2.backend_type, sdk2.upscaler_version), (two, 0x0100_0003, Some(UPSCALER_VERSION)));
+        assert_eq!((sdk1.name, sdk1.backend_type, sdk1.upscaler_version), (one, 0x3, None));
     }
 
     #[test]

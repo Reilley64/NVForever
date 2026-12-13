@@ -12,6 +12,25 @@ fn depth_stencil_required_flags() -> vk::FormatFeatureFlags {
     vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT
 }
 
+/// NVForever: the features [`PhysicalDeviceFeatures::enable_ml_upscaler`] turns on, as the
+/// device reports them supported.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MlUpscalerFeatures {
+    pub int8: bool,
+    pub float16: bool,
+    pub int16: bool,
+    pub storage16: bool,
+    pub uniform_storage16: bool,
+    pub memory_model: bool,
+    pub memory_model_device_scope: bool,
+    pub cooperative_matrix: bool,
+    pub subgroup_size_control: bool,
+    pub compute_full_subgroups: bool,
+    pub image_write_without_format: bool,
+    pub image_extended_formats: bool,
+}
+
+
 const INDEXING_FEATURES: wgt::Features = wgt::Features::TEXTURE_BINDING_ARRAY
     .union(wgt::Features::BUFFER_BINDING_ARRAY)
     .union(wgt::Features::STORAGE_RESOURCE_BINDING_ARRAY)
@@ -238,6 +257,42 @@ impl PhysicalDeviceFeatures {
             info = info.push_next(feature);
         }
         info
+    }
+
+    /// NVForever (FSR 4 through a FidelityFX library, `nvforever::ffx_device`): turns on what
+    /// an ML upscaler's shaders use, each only where `supported` says the device has it, in
+    /// this set's own structures (made where missing), so each is chained once by
+    /// [`Self::add_to_device_create`]. The caller adds `VK_KHR_cooperative_matrix` to the
+    /// extensions when it asks for cooperative matrices. Never turns anything off.
+    pub fn enable_ml_upscaler(&mut self, supported: &MlUpscalerFeatures) {
+        let on = |b: bool| if b { vk::TRUE } else { vk::FALSE };
+        let s = supported;
+        if s.int16 { self.core.shader_int16 = vk::TRUE; }
+        if s.image_write_without_format { self.core.shader_storage_image_write_without_format = vk::TRUE; }
+        if s.image_extended_formats { self.core.shader_storage_image_extended_formats = vk::TRUE; }
+        if s.int8 || s.float16 {
+            let f = self.shader_float16_int8.get_or_insert_with(Default::default);
+            if s.int8 { f.shader_int8 = on(true); }
+            if s.float16 { f.shader_float16 = on(true); }
+        }
+        if s.storage16 || s.uniform_storage16 {
+            let f = self._16bit_storage.get_or_insert_with(Default::default);
+            if s.storage16 { f.storage_buffer16_bit_access = vk::TRUE; }
+            if s.uniform_storage16 { f.uniform_and_storage_buffer16_bit_access = vk::TRUE; }
+        }
+        if s.memory_model {
+            let f = self.vulkan_memory_model.get_or_insert_with(Default::default);
+            f.vulkan_memory_model = vk::TRUE;
+            if s.memory_model_device_scope { f.vulkan_memory_model_device_scope = vk::TRUE; }
+        }
+        if s.cooperative_matrix {
+            self.cooperative_matrix.get_or_insert_with(Default::default).cooperative_matrix = vk::TRUE;
+        }
+        if s.subgroup_size_control || s.compute_full_subgroups {
+            let f = self.subgroup_size_control.get_or_insert_with(Default::default);
+            if s.subgroup_size_control { f.subgroup_size_control = vk::TRUE; }
+            if s.compute_full_subgroups { f.compute_full_subgroups = vk::TRUE; }
+        }
     }
 
     fn supports_storage_input_output_16(&self) -> bool {

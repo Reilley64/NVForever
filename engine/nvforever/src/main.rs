@@ -305,6 +305,7 @@ mod ssgi;
 mod taa;
 mod fg_presenter;
 mod ffx_api;
+mod ffx_device;
 mod fg_ui_layer;
 mod frame_gen;
 mod fsr;
@@ -2377,6 +2378,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Asks for VK_AMD_anti_lag or VK_NV_low_latency2 when Bevy creates the device: before
     // DefaultPlugins (anti_lag.rs, nv_low_latency.rs).
     app.add_plugins(anti_lag::AntiLagInitPlugin);
+    // The cooperative-matrix and 8-bit-float features FSR 4 needs, when a FidelityFX SDK 2.x
+    // library is beside the executable (ffx_device.rs).
+    app.add_plugins(ffx_device::FfxDeviceInitPlugin);
     // The upscaler this run starts with, before the renderer exists: Streamline must be loaded
     // and initialised before the Vulkan instance is made (dlss/, #2198), so the settings' INI is
     // read here by the rows' own rules and precedence, as `apply_stored` applies them at
