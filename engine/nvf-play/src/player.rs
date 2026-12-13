@@ -1468,7 +1468,10 @@ pub(crate) fn mouse_look(
     // The Gyro Mouse tweak's turn, radians, mixed with the stick's as sensor radians are.
     let gyro_radians = gyro_radians + if gyro_mouse && !dialogue && mouse_delta != Vec2::ZERO {
         let d = switches.as_deref().map_or(mouse_delta, |s| s.look(mouse_delta));
-        gyro_mouse_radians(d, bindings.mouse_sensitivity, bindings.aim_sensitivity(), ads.as_deref())
+        match tweaks.as_deref().and_then(|t| t.gyro_counts_per_degree().map(|c| (c, t.gyro_scale()))) {
+            Some((counts, scale)) => gyro_mouse_degrees(d, counts, scale, ads.as_deref().map_or(1.0, crate::aim_zoom::AimZoom::view_ratio)),
+            None => gyro_mouse_radians(d, bindings.mouse_sensitivity, bindings.aim_sensitivity(), ads.as_deref()),
+        }
     } else {
         Vec2::ZERO
     };
@@ -1556,6 +1559,17 @@ pub fn vertical_scaled(delta: Vec2, vertical: f32) -> Vec2 {
 /// zoom's share [design].
 pub(crate) fn gyro_mouse_radians(d: Vec2, mouse_sensitivity: f32, aim_sensitivity: f32, zoom: Option<&crate::aim_zoom::AimZoom>) -> Vec2 {
     d * mouse_sensitivity * aim_scale(aim_sensitivity, zoom.map_or(0.0, crate::aim_zoom::AimZoom::share))
+}
+
+/// The Gyro Mouse tweak's real-world turn (radians, mouse signs) for mouse counts `d`:
+/// `counts` per degree the controller turned, times `scale` degrees of view per degree,
+/// times the zoom's `view_ratio` (`crate::aim_zoom::AimZoom::view_ratio`, 1 unzoomed),
+/// so a sight or scope keeps what is aimed at as steady on the screen [design].
+pub(crate) fn gyro_mouse_degrees(d: Vec2, counts: f32, scale: f32, view_ratio: f32) -> Vec2 {
+    if !(counts > 0.0) {
+        return Vec2::ZERO;
+    }
+    d / counts * scale * view_ratio * std::f32::consts::PI / 180.0
 }
 
 /// Sensitivity of the device in use, with the view `zoomed` of the way to the aim's zoom
@@ -3050,6 +3064,19 @@ mod tests {
             assert_eq!(h, h1);
             assert!(((p - 0.1) - (p1 - 0.1) / 2.0).abs() < 1e-6, "{p} {p1}");
         }
+    }
+
+    #[test]
+    fn the_gyro_mouse_turns_in_real_degrees_scaled_by_the_zoom() {
+        let deg = std::f32::consts::PI / 180.0;
+        // 10 counts per degree: 100 counts across is 10 degrees, one to one.
+        let r = gyro_mouse_degrees(Vec2::new(100.0, 0.0), 10.0, 1.0, 1.0);
+        assert!((r.x - 10.0 * deg).abs() < 1e-6 && r.y == 0.0);
+        // Twice the sensitivity turns twice as far; a zoom to a quarter, a quarter.
+        assert!((gyro_mouse_degrees(Vec2::new(100.0, 0.0), 10.0, 2.0, 1.0).x - 20.0 * deg).abs() < 1e-6);
+        assert!((gyro_mouse_degrees(Vec2::new(100.0, 0.0), 10.0, 1.0, 0.25).x - 2.5 * deg).abs() < 1e-6);
+        // Off (no counts) turns nothing.
+        assert_eq!(gyro_mouse_degrees(Vec2::new(100.0, 0.0), 0.0, 1.0, 1.0), Vec2::ZERO);
     }
 
     #[test]

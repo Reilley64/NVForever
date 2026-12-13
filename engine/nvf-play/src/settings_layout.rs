@@ -737,7 +737,7 @@ mod shared_table_tests {
         map-marker-distance quantity-shows-price quantity-shows-weight hide-empty-reputation quick-load-in-menus \
         preview-perks pick-locks-with-key right-click-previous-category mark-notes-unread full-barter-total \
         compass-fade-left custom-dead-zones left-dead-zone right-dead-zone custom-trigger-dead-zones lt-dead-zone \
-        rt-dead-zone responsive-stick gyro-mouse faster-pad-orbit vanity-returns-first horizontal-look vats-shift-ignores-friends \
+        rt-dead-zone responsive-stick gyro-mouse gyro-counts gyro-sensitivity faster-pad-orbit vanity-returns-first horizontal-look vats-shift-ignores-friends \
         remember-console-history console-output-file console-text-shadow click-to-exit-loading \
         select-unavailable-radios radiation-radio-static barter-caps-change no-self-meltdown max-level \
         standing-sneak-attacks no-companion-item-damage modding-needs-skill planting-needs-skill travel-costs-bottle \
