@@ -692,7 +692,7 @@ mod shared_table_tests {
         no-quest-set-on-objective no-quest-set-on-complete hide-read-notes tab-closes-terminals \
         tab-back-in-pause unsafe-fast-travel vats-auto-head vats-drops-disarmed-shots vats-target-projectiles \
         vats-target-mines vats-target-own-projectiles vats-ignore-non-explosive vats-burst-stops-on-kill \
-        repair-needs-weapon-skill date-style hide-unknown-names vats-keeps-holstered no-hotkey-wheel ammo-label-under \
+        repair-needs-weapon-skill fo3-repair date-style hide-unknown-names vats-keeps-holstered no-hotkey-wheel ammo-label-under \
         companion-pip female-facial-hair terminal-password-prompt lockpick-move-keys store-all map-recentre-key \
         map-marker-distance quantity-shows-price quantity-shows-weight hide-empty-reputation quick-load-in-menus \
         preview-perks pick-locks-with-key right-click-previous-category mark-notes-unread full-barter-total \

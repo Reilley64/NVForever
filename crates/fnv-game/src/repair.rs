@@ -93,11 +93,20 @@ pub struct MergeSettings {
     pub repair_min: f32,
     /// `fRepairScavengeMult`: how much of the poorer item's condition is kept.
     pub scavenge_mult: f32,
+    /// `fRepairSkillBase`: the skill cap at Repair 0, on the 0-10 scale (the Fallout 3
+    /// repair tweak only; default 4.0, from JIP LN's `(Repair x 0.6) + 40`).
+    pub skill_base: f32,
+    /// `fRepairSkillMax`: the skill cap at Repair 100, on the 0-10 scale (10.0 in
+    /// FalloutNV.esm).
+    pub skill_max: f32,
+    /// The player's Fallout 3 repair tweak (JIP LN `bEnableFO3Repair`): a merge never
+    /// takes the item past [`skill_cap`].
+    pub skill_cap: bool,
 }
 
 impl Default for MergeSettings {
     fn default() -> MergeSettings {
-        MergeSettings { repair_max: 2.0, repair_min: 0.5, scavenge_mult: 0.05 }
+        MergeSettings { repair_max: 2.0, repair_min: 0.5, scavenge_mult: 0.05, skill_base: 4.0, skill_max: 10.0, skill_cap: false }
     }
 }
 
@@ -108,8 +117,30 @@ impl MergeSettings {
             repair_max: setting("fRepairMax").unwrap_or(d.repair_max),
             repair_min: setting("fRepairMin").unwrap_or(d.repair_min),
             scavenge_mult: setting("fRepairScavengeMult").unwrap_or(d.scavenge_mult),
+            skill_base: setting("fRepairSkillBase").unwrap_or(d.skill_base),
+            skill_max: setting("fRepairSkillMax").unwrap_or(d.skill_max),
+            skill_cap: false,
         }
     }
+}
+
+/// The most condition (a fraction) a merge reaches at this Repair skill under the
+/// Fallout 3 repair tweak: `fRepairSkillBase + (fRepairSkillMax - fRepairSkillBase) x
+/// Repair / 100` on the 0-10 scale.
+pub fn skill_cap(s: &MergeSettings, skill: f32) -> f32 {
+    ((s.skill_base + (s.skill_max - s.skill_base) * skill.clamp(0.0, 100.0) / 100.0) / 10.0).clamp(0.0, 1.0)
+}
+
+/// The Repair skill a merge of these two conditions needs to gain anything under the
+/// Fallout 3 repair tweak: `(max(TIC, SIC) + 0.1 - fRepairSkillBase) x 100 /
+/// (fRepairSkillMax - fRepairSkillBase)`; above 100 no skill is enough.
+pub fn skill_needed(s: &MergeSettings, target: f32, source: f32) -> i32 {
+    let high = target.max(source).clamp(0.0, 1.0) * 10.0;
+    let range = s.skill_max - s.skill_base;
+    if range <= 0.0 {
+        return 101;
+    }
+    ((high + 0.1 - s.skill_base) * 100.0 / range) as i32
 }
 
 /// The condition (a fraction) of `target` after the parts of `source` (both fractions)
@@ -123,7 +154,13 @@ pub fn merged_condition(s: &MergeSettings, target: f32, source: f32, skill: f32)
     let (t, so) = (target.clamp(0.0, 1.0) * 10.0, source.clamp(0.0, 1.0) * 10.0);
     let skill = skill.clamp(0.0, 100.0);
     let gain = (t.max(so) + s.repair_min + (s.repair_max - s.repair_min) * skill / 100.0 + t.min(so) * s.scavenge_mult - t) * 10.0;
-    (target + gain.max(0.0) / 100.0).clamp(0.05, 1.0)
+    let to = (target + gain.max(0.0) / 100.0).clamp(0.05, 1.0);
+    if s.skill_cap {
+        // Never past the skill's cap; at or above it the item gains nothing.
+        to.min(skill_cap(s, skill)).max(target.clamp(0.0, 1.0))
+    } else {
+        to
+    }
 }
 
 /// Whether `source` can go into `target`: the same kind of item, or one on the target's
@@ -409,8 +446,35 @@ mod tests {
         assert!((merged_condition(&s, 0.2, 0.6, 100.0) - 0.81).abs() < 1e-5);
         // Capped at full, and at least 5 %.
         assert_eq!(merged_condition(&s, 0.9, 0.9, 100.0), 1.0);
-        assert_eq!(merged_condition(&MergeSettings { repair_min: 0.0, repair_max: 0.0, scavenge_mult: 0.0 }, 0.0, 0.0, 0.0), 0.05);
+        assert_eq!(merged_condition(&MergeSettings { repair_min: 0.0, repair_max: 0.0, scavenge_mult: 0.0, ..MergeSettings::default() }, 0.0, 0.0, 0.0), 0.05);
         assert_eq!(MergeSettings::from_settings(|n| (n == "fRepairMax").then_some(3.0)).repair_max, 3.0);
+    }
+
+    #[test]
+    fn the_fallout_3_tweak_caps_a_merge_by_the_repair_skill() {
+        let off = MergeSettings::default();
+        let on = MergeSettings { skill_cap: true, ..off };
+        // The cap: 40 % at Repair 0, 70 % at 50, full at 100.
+        assert!((skill_cap(&on, 0.0) - 0.4).abs() < 1e-6);
+        assert!((skill_cap(&on, 50.0) - 0.7).abs() < 1e-6);
+        assert!((skill_cap(&on, 100.0) - 1.0).abs() < 1e-6);
+        // Off, Repair 50 takes two items at 60 % past 70 %; on, it stops there.
+        assert!(merged_condition(&off, 0.6, 0.6, 50.0) > 0.7);
+        assert!((merged_condition(&on, 0.6, 0.6, 50.0) - 0.7).abs() < 1e-6);
+        // Under the cap nothing changes.
+        assert_eq!(merged_condition(&on, 0.3, 0.2, 50.0), merged_condition(&off, 0.3, 0.2, 50.0));
+        // At or above the cap the item gains nothing and never loses.
+        assert_eq!(merged_condition(&on, 0.8, 0.5, 50.0), 0.8);
+        // The skill to gain on an item at 80 %: (8 + 0.1 - 4) x 100 / 6 = 68.
+        assert_eq!(skill_needed(&on, 0.8, 0.5), 68);
+        assert!(skill_needed(&on, 1.0, 0.5) > 100);
+        // The settings come from the load order.
+        let read = MergeSettings::from_settings(|n| match n {
+            "fRepairSkillBase" => Some(0.0),
+            "fRepairSkillMax" => Some(10.0),
+            _ => None,
+        });
+        assert_eq!((read.skill_base, read.skill_max, read.skill_cap), (0.0, 10.0, false));
     }
 
     #[test]

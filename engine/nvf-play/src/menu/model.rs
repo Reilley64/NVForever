@@ -1001,6 +1001,10 @@ pub struct MenuModel {
     pub hide_hotkeyed_barter: bool,
     /// And out of the Pip-Boy's repair parts (`crate::pipboy::repair::current`).
     pub hide_hotkeyed_repair: bool,
+    /// The Fallout 3 repair tweak's cap at the player's Repair skill (a condition, 0 to
+    /// 1), while the tweak is on: an item at or above it offers no parts but repair kits,
+    /// so its Repair hint is dim and R does nothing (`crate::pipboy::repair::current`).
+    pub repair_cap: Option<f32>,
     /// The items on the hotkeys (base forms), for those tweaks.
     pub hotkeyed: Vec<FormId>,
     /// The ammo the player's carried weapons can fire, listed first in the inventory
@@ -1504,6 +1508,7 @@ impl MenuModel {
             hide_hotkeyed_containers: false,
             hide_hotkeyed_barter: false,
             hide_hotkeyed_repair: false,
+            repair_cap: None,
             hotkeyed: Vec::new(),
             usable_ammo: Vec::new(),
             ysi_icons: true,
