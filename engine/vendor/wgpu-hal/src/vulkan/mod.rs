@@ -35,7 +35,7 @@ mod sampler;
 mod semaphore_list;
 mod swapchain;
 
-pub use adapter::PhysicalDeviceFeatures;
+pub use adapter::{MlUpscalerFeatures, PhysicalDeviceFeatures};
 
 use alloc::{boxed::Box, ffi::CString, sync::Arc, vec::Vec};
 use core::{borrow::Borrow, ffi::CStr, fmt, marker::PhantomData, mem, num::NonZeroU32};
