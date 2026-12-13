@@ -1240,7 +1240,10 @@ fn measure(
             let (d, t) = (&people[i], &people[j]);
             let by_player = i == 0;
             let aware = g.awareness.get(FormId(d.id));
-            let alert = aware.is_some_and(|a| a.state.in_combat());
+            // fSneakAlertMod while the detector fights (Combat, Lost), not while it only
+            // searches (Alert) [observed: references/fnv_decomp, the bonus applies under the
+            // detector's IsInCombat; references/sneak-detection-comparison.md].
+            let alert = aware.is_some_and(|a| alert_bonus(a.state));
             let in_combat_with_someone_else = in_combat_with_someone_else(aware, FormId(t.id));
             let dist = distance(d.feet, t.feet);
             let target = t.chest();
@@ -1330,7 +1333,7 @@ fn measure(
                     in_view: false,
                     sneaking: ev.owner == FormId::PLAYER_REF && people[0].sneaking,
                     action_sound: ev.level,
-                    detector_alert: g.awareness.state(FormId(d.id)).in_combat(),
+                    detector_alert: alert_bonus(g.awareness.state(FormId(d.id))),
                     detector_asleep: g.asleep(FormId(d.id)),
                     ..Default::default()
                 };
@@ -1587,6 +1590,13 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<DetectionState>) {
         s.barks_silent,
         s.barks_held,
     );
+}
+
+
+/// Whether a detector in `state` takes fSneakAlertMod: fighting (Combat) or after losing its
+/// foe (Lost), not Alert's search [observed: references/fnv_decomp, under IsInCombat].
+fn alert_bonus(state: fnv_game::awareness::State) -> bool {
+    matches!(state, fnv_game::awareness::State::Combat | fnv_game::awareness::State::Lost)
 }
 
 #[cfg(test)]
