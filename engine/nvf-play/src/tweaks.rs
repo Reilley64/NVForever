@@ -464,6 +464,10 @@ pub struct TweakSettings {
     /// `bMoreResponsiveControllerAiming`: the right stick turns in a straight line with
     /// the push past the dead zone.
     pub responsive_stick: bool,
+    /// Gyro Mouse With a Controller: while the controller is the device in use, mouse
+    /// motion (Steam Input's gyro sent as a mouse) turns the view along with the right
+    /// stick, and the device stays the controller [design].
+    pub gyro_mouse: bool,
     /// `bFasterControllerPOVRotate`: a controller circles the camera (Toggle POV held)
     /// twice as fast.
     pub faster_pad_orbit: bool,
@@ -1016,6 +1020,7 @@ impl Default for TweakSettings {
             lt_dead_zone: 0.75,
             rt_dead_zone: 0.75,
             responsive_stick: false,
+            gyro_mouse: false,
             faster_pad_orbit: false,
             vanity_returns_first: false,
             horizontal_look: 1.0,
@@ -2161,6 +2166,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "custom-trigger-dead-zones", "Trigger Dead Zones", "LT and RT count as pressed at the points below instead of three quarters down. (Stewie's Tweaks bControllerTriggerDeadzones)", custom_trigger_dead_zones);
         part!(app, "lt-dead-zone", "Left Trigger Press Point", "How far LT goes down before it counts as pressed, with Trigger Dead Zones on. (Stewie's Tweaks iDeadzoneLT)", lt_dead_zone);
         part!(app, "rt-dead-zone", "Right Trigger Press Point", "How far RT goes down before it counts as pressed, with Trigger Dead Zones on. (Stewie's Tweaks iDeadzoneRT)", rt_dead_zone);
+        switch!(app, "gyro-mouse", "Gyro Mouse With a Controller", "With a controller in use, mouse motion (Steam Input's gyro as a mouse) turns the view with the right stick; the device stays the controller and menus get no pointer.", gyro_mouse);
         switch!(app, "responsive-stick", "More Responsive Controller Aiming", "Right-stick turning grows in a line past the dead zone, not squared: small pushes count. (Stewie's Tweaks bMoreResponsiveControllerAiming)", responsive_stick);
         switch!(app, "faster-pad-orbit", "Faster Controller Camera Circling", "With a controller, the camera circles the player twice as fast while Toggle POV is held. (Stewie's Tweaks bFasterControllerPOVRotate)", faster_pad_orbit);
         switch!(app, "vanity-returns-first", "Vanity Camera Returns to First Person", "A first-person view comes back after the circling camera (idle, Toggle POV held). (Stewie's Tweaks bVanityCamReturnsToFirstPerson)", vanity_returns_first);

@@ -1084,6 +1084,7 @@ pub const SECTIONS: &[Section] = &[
             "tweak-invert-x",
             "tweak-keys-with-pad",
             "tweak-responsive-stick",
+            "tweak-gyro-mouse",
             "tweak-no-weapon-hotkeys",
             "tweak-pipboy-buzz",
             "tweak-duplicate-binds",
