@@ -40,9 +40,10 @@
 //! same rule-gated Turn/step paths. On Android a selected controller uses left-stick X for
 //! the pin and its right trigger for torque, with neutral-on-open gating (touch module).
 //!
-//! [design, #5255] On every build a selected controller's right stick turns the pin and
-//! its right trigger holds torque (`stick`); the left stick is the movement controls,
-//! which hold torque as the keys do, and the D-pad's Left and Right are the arrow keys.
+//! [observed, #5255] On the desktop a selected controller plays as the original's: the left
+//! stick across moves the pin, the right stick across turns the lock (`pad_torque`;
+//! references/fnv_decomp, `LockPickMenu::RotateLockpick` axis 7 and `DoIdle` axis 9), and
+//! the D-pad's Left and Right are the arrow keys.
 //!
 //! A picked lock is a crime when the door or container is owned: a [`LockOpened`]
 //! message names the owner and a line is logged ("crime hook"); `crate::crime` judges it
@@ -64,7 +65,6 @@
 
 pub mod help;
 pub mod screen;
-pub mod stick;
 pub mod touch;
 
 use crate::bindings::{Bindings, Control, ControlInput};
@@ -372,7 +372,6 @@ impl Plugin for LockpickPlugin {
             .init_resource::<PracticeLock>()
             .init_resource::<LockpickStats>()
             .init_resource::<PointerOverLock>()
-            .init_resource::<stick::PadPin>()
             .insert_resource(LockpickDebug(debug))
             .insert_resource(LockpickAid { steps, skill: None })
             .add_message::<OpenLockpick>()
@@ -381,7 +380,7 @@ impl Plugin for LockpickPlugin {
         #[cfg(target_os = "android")]
         app.add_systems(
             Update,
-            (run_aid, open, (touch::input, keys, stick::input, buttons, apply, step).chain().run_if(in_state(PlayState::Menu)), pointer, screen::draw, screen::draw_debug, screen::fade)
+            (run_aid, open, (touch::input, keys, buttons, apply, step).chain().run_if(in_state(PlayState::Menu)), pointer, screen::draw, screen::draw_debug, screen::fade)
                 .chain()
                 .after(crate::menu::open_menus)
                 .in_set(PlaySet::Ui),
@@ -390,7 +389,7 @@ impl Plugin for LockpickPlugin {
         #[cfg(not(target_os = "android"))]
         app.add_systems(
             Update,
-            (run_aid, open, (keys, stick::input, buttons, apply, step).chain().run_if(in_state(PlayState::Menu)), pointer, screen::draw, screen::draw_debug, screen::fade)
+            (run_aid, open, (keys, buttons, apply, step).chain().run_if(in_state(PlayState::Menu)), pointer, screen::draw, screen::draw_debug, screen::fade)
                 .chain()
                 .after(crate::menu::open_menus)
                 .in_set(PlaySet::Ui),
@@ -623,6 +622,13 @@ fn keys(
             turn += KEY_DEGREES * k * dt;
         }
     }
+    // A controller: the left stick across moves the pin, as the original's
+    // `LockPickMenu::RotateLockpick` reads the left thumb's X with a controller in use.
+    // (Android reads the pads in `touch::input`.)
+    #[cfg(not(target_os = "android"))]
+    if input.controller() {
+        turn += crate::pad::stick(&input.pads, true).x * KEY_DEGREES * dt;
+    }
     // The pointer on a button moves no pin [design: the original hides the pointer over
     // the lock only, `LPM_DetectArea`].
     let on_button = over_button.iter().any(|i| *i != PointerState::None);
@@ -647,6 +653,18 @@ fn turn_pin(game: &mut Picking, moved: &mut f32, delta: f32) {
 fn torque_held(input: &ControlInput, moving_keys: bool) -> bool {
     let controls: &[Control] = if moving_keys { &[Control::Forward, Control::Back, Control::Jump] } else { &[Control::Forward, Control::Back, Control::SlideLeft, Control::SlideRight] };
     controls.iter().any(|&c| input.pressed(c))
+}
+
+/// The right thumb's dead zone in the original's lockpick menu, 8689 of 32767.
+const RIGHT_STICK_TORQUE: f32 = 8689.0 / 32767.0;
+
+/// A controller holds torque: the right stick pushed across past [`RIGHT_STICK_TORQUE`],
+/// and nothing else (no trigger, the left stick moving the pin) [observed:
+/// references/fnv_decomp, `LockPickMenu::DoIdle` @fnv 0x0078eb50 reads axis 9, the right
+/// stick's X (`Controls::GetAxisState`: 7/8 the left stick, 9/10 the right; the player's
+/// look reads 9/10), and `LockPickMenu::RotateLockpick` @0x007908f0 axis 7].
+fn pad_torque(input: &ControlInput) -> bool {
+    crate::pad::stick(&input.pads, false).x.abs() > RIGHT_STICK_TORQUE
 }
 
 /// A controller's optional keyboard contribution uses real key/mouse provenance;
@@ -814,7 +832,6 @@ fn crime_hook(out: &mut MessageWriter<LockOpened>, reference: FormId, owner: Opt
 fn step(
     input: ControlInput,
     held: Option<Res<touch::HeldTorque>>,
-    pad: Option<Res<stick::PadPin>>,
     time: AidTime,
     mut screen: ResMut<LockpickScreen>,
     mut next: ResMut<NextState<PlayState>>,
@@ -869,9 +886,16 @@ fn step(
         let keyboard_with_pad = input.controller() && crate::bindings::keys_with_pad()
             && (physical_torque_held(&input, moving) || (mouse_turns && input.physical_mouse_pressed(MouseButton::Left)));
         touch::torque(physical, input.controller(), held, aid) || keyboard_with_pad
+    } else if input.controller() {
+        // A controller turns the lock with the right stick across, as the original reads
+        // the right thumb's X (its dead zone 8689 of 32767); the left stick moves the pin
+        // and never turns the lock. Keys still count with the
+        // Keyboard with Controller switch.
+        let keyboard_with_pad = crate::bindings::keys_with_pad()
+            && (physical_torque_held(&input, moving) || (mouse_turns && input.physical_mouse_pressed(MouseButton::Left)));
+        pad_torque(&input) || keyboard_with_pad || aid
     } else {
-        // The right trigger (`stick`), off the Android build.
-        physical || aid || pad.is_some_and(|p| p.torque)
+        physical || aid
     };
     let strained = s.game.stopped;
     let reference = s.reference;
@@ -1063,5 +1087,4 @@ mod tests {
         }
     }
     include!("lockpick/input_union_tests.rs");
-    include!("lockpick/stick_tests.rs");
 }

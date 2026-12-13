@@ -171,14 +171,13 @@ to turn the pin and the left stick to turn the screwdriver [observed: issue #525
 comments, three players on 0.8.1 to 0.9.2]. Observer check 5255-lockpick-controller-sticks
 asks the original.
 
-NVForever [design, #5255; `engine/nvf-play/src/lockpick/stick.rs`]: the right stick's push
-left or right turns the pin at a rate, the push squared, a full push 90° a second (the
-arrow keys' rate); let go, the pin stays. The right trigger past 0.55 holds torque, as do
-the movement controls (the left stick). The right stick's dead zone is the game's for that
-stick (the Controller Dead Zones tweak's, else 0.12). After the menu opens or its help box
-closes, the stick and trigger do nothing until both have been let go once. The D-pad's
-Left and Right turn the pin as the arrow keys. On Android, besides, left-stick X turns the
-pin and the left stick holds no torque (the touch controls, #2436).
+NVForever [observed, #5255: references/fnv_decomp, `LockPickMenu::RotateLockpick` @fnv
+0x007908f0 reads gamepad axis 7 for the pin and `LockPickMenu::DoIdle` @0x0078eb50 axis 9
+for torque; `Controls::GetAxisState` @0x00a23390's axes 7/8 are the left stick and 9/10 the
+right, which the player's look reads]: as the original, the left stick across moves the pin
+and the right stick across, past 8689 of 32767, turns the lock; no trigger. The D-pad's Left
+and Right turn the pin as the arrow keys. On Android, besides, left-stick X turns the pin and
+the left stick holds no torque (the touch controls, #2436).
 
 ## 3. The rules
 
