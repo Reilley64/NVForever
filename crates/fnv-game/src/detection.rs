@@ -256,7 +256,13 @@ impl Settings {
     /// The detection value of a pair in a situation, with its parts.
     pub fn evaluate(&self, p: &Pair, s: &Situation) -> Detection {
         let a = self.attenuation(s.distance, s.exterior);
-        let moving = s.moving || s.running;
+        // Ignore Running During Detection (Silent Running): the target is not running, and
+        // sneaking it is not moving either [observed: references/fnv_decomp, the detection
+        // formula clears both flags for the perk; references/sneak-detection-comparison.md].
+        let silent = p.ignore_running;
+        let running = s.running && !silent;
+        let moving = (s.moving || s.running) && !(silent && s.sneaking);
+        let s = &Situation { running, moving, ..*s };
 
         // Sound: none when the world around the target is louder than it ([`masked`]).
         let sound_falloff = if s.line_of_sight { a } else { a * self.sound_los_mult };
@@ -949,6 +955,21 @@ mod tests {
         assert!(s.evaluate(&p, &Situation { sneaking: true, ..seen }).value < s.evaluate(&p, &seen).value);
         let heard = Situation { in_view: false, moving: true, ..outdoors(50.0) };
         assert!(near(s.evaluate(&p, &Situation { sneaking: true, ..heard }).target_skill, 15.0));
+    }
+
+    /// Silent Running: running counts as walking, and sneaking the target makes no movement
+    /// at all, heard or seen.
+    #[test]
+    fn silent_running_quiets_running_and_sneak_moving() {
+        let s = Settings::default();
+        let perk = Pair { ignore_running: true, target_armor_weight: 20.0, ..Pair::default() };
+        let plain = Pair { ignore_running: false, ..perk };
+        let run = Situation { running: true, ..outdoors(50.0) };
+        assert!(near(s.evaluate(&perk, &run).sound, s.evaluate(&plain, &Situation { moving: true, ..outdoors(50.0) }).sound), "running counts as walking");
+        let sneak_run = Situation { running: true, sneaking: true, ..outdoors(50.0) };
+        let quiet = s.evaluate(&perk, &sneak_run);
+        assert_eq!(quiet.sound, 0.0, "sneaking with the perk makes no footsteps");
+        assert!(quiet.visual < s.evaluate(&plain, &sneak_run).visual, "nor the moving bonus to sight");
     }
 
     #[test]
