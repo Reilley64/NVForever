@@ -438,7 +438,7 @@ const HINT_INSET: &str = "_NVFInventoryHintInset";
 /// The PlayStation shoulder glyphs are wider than the stock Xbox hint space.
 const PLAYSTATION_HINT_INSET: f64 = 28.0;
 
-fn redirect_button_source(ui: &Ui, tile: TileId, ops: &mut [Op], from: (TileId, &str), to: &Arg) -> bool {
+pub(super) fn redirect_button_source(ui: &Ui, tile: TileId, ops: &mut [Op], from: (TileId, &str), to: &Arg) -> bool {
     let mut changed = false;
     for op in ops {
         match &mut op.arg {

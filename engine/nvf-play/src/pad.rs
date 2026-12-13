@@ -395,6 +395,49 @@ impl Glyph {
         }
     }
 
+    /// The button's Xbox name ([`PAD_NAMES`]), whose picture the original draws.
+    pub fn xbox_name(self) -> &'static str {
+        match self {
+            Glyph::Cross => "A",
+            Glyph::Circle => "B",
+            Glyph::Square => "X",
+            Glyph::Triangle => "Y",
+            Glyph::L1 => "LB",
+            Glyph::R1 => "RB",
+            Glyph::L2 => "LT",
+            Glyph::R2 => "RT",
+            Glyph::L3 => "LS",
+            Glyph::R3 => "RS",
+            Glyph::Select => "Back",
+            Glyph::Start => "Start",
+        }
+    }
+
+    /// The glyph an Xbox name ("A", "LB") names.
+    pub fn xbox_named(label: &str) -> Option<Glyph> {
+        Glyph::ALL.into_iter().find(|g| g.xbox_name() == label)
+    }
+
+    /// The original's picture of the button under the Xbox labels [observed:
+    /// `menus\prefabs\button_xbox_hint.xml`, `textures\interface\shared\button\` in
+    /// Fallout - Textures2.bsa; Back and Start have only their glow pictures].
+    pub fn xbox_texture(self) -> &'static str {
+        match self {
+            Glyph::Cross => "textures\\interface\\shared\\button\\general_button_a.dds",
+            Glyph::Circle => "textures\\interface\\shared\\button\\general_button_b.dds",
+            Glyph::Square => "textures\\interface\\shared\\button\\general_button_x.dds",
+            Glyph::Triangle => "textures\\interface\\shared\\button\\general_button_y.dds",
+            Glyph::L1 => "textures\\interface\\shared\\button\\general_button_lb.dds",
+            Glyph::R1 => "textures\\interface\\shared\\button\\general_button_rb.dds",
+            Glyph::L2 => "textures\\interface\\shared\\button\\general_button_lt.dds",
+            Glyph::R2 => "textures\\interface\\shared\\button\\general_button_rt.dds",
+            Glyph::L3 => "textures\\interface\\shared\\button\\general_button_ls.dds",
+            Glyph::R3 => "textures\\interface\\shared\\button\\general_button_rs.dds",
+            Glyph::Select => "textures\\interface\\shared\\button\\glow_general_button_back.dds",
+            Glyph::Start => "textures\\interface\\shared\\button\\glow_general_button_start.dds",
+        }
+    }
+
     /// The label written inside a labelled button; `None` for a face symbol.
     pub fn label(self) -> Option<&'static str> {
         match self {
@@ -717,11 +760,14 @@ pub struct PadGlyphs {
     images: [Option<Handle<Image>>; 12],
     /// Each picture's aspect ratio (width / height); the face symbols are 1.
     aspects: [f32; 12],
+    /// The original's own button pictures under the Xbox labels, in [`Glyph::ALL`]'s order
+    /// ([`Glyph::xbox_texture`], square); `None` where the game's data lacks one.
+    xbox: [Option<Handle<Image>>; 12],
 }
 
 impl Default for PadGlyphs {
     fn default() -> Self {
-        PadGlyphs { images: std::array::from_fn(|_| None), aspects: [1.0; 12] }
+        PadGlyphs { images: std::array::from_fn(|_| None), aspects: [1.0; 12], xbox: std::array::from_fn(|_| None) }
     }
 }
 
@@ -729,6 +775,9 @@ impl PadGlyphs {
     /// The button's picture and its aspect ratio, once loaded.
     pub fn image(&self, g: Glyph) -> Option<(Handle<Image>, f32)> {
         let i = Glyph::ALL.iter().position(|x| *x == g)?;
+        if labels() == Labels::Xbox {
+            return self.xbox[i].as_ref().map(|h| (h.clone(), 1.0));
+        }
         self.images[i].as_ref().map(|h| (h.clone(), self.aspects[i]))
     }
 
@@ -736,6 +785,10 @@ impl PadGlyphs {
     /// caches invalidate when button glyphs load or change [design].
     pub fn state_key(&self) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for img in self.xbox.iter() {
+            h ^= u64::from(img.is_some());
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
         for (img, &aspect) in self.images.iter().zip(&self.aspects) {
             h ^= u64::from(img.is_some());
             h = h.wrapping_mul(0x0100_0000_01b3);
@@ -767,6 +820,10 @@ impl PadGlyphs {
     fn load(data: &nvf_assets::GameData, images: &mut Assets<Image>, bc: bool) -> PadGlyphs {
         use bevy::render::render_resource::TextureFormat;
         let mut glyphs = PadGlyphs::default();
+        // The original's own pictures for the Xbox labels.
+        for (i, g) in Glyph::ALL.iter().enumerate() {
+            glyphs.xbox[i] = crate::interface::texture(g.xbox_texture(), data, images, bc).map(|(h, _)| h);
+        }
         for (i, g) in Glyph::FACES.iter().enumerate() {
             glyphs.images[i] = Some(images.add(g.image(GLYPH_PIXELS)));
         }
@@ -816,10 +873,15 @@ fn load_pad_glyphs(
     *glyphs = PadGlyphs::load(data, &mut images, bc);
 }
 
-/// The PlayStation button a hint names, and the byte range of its name, when the hint has
-/// the name followed by ")" or "]" (the hint builders write "Cross)", "[Circle]"). Only
-/// under the PlayStation labels: "Start" is also an Xbox name, which stays text.
+/// The button a hint names, and the byte range its picture takes the place of. Under the
+/// PlayStation labels: the name followed by ")" or "]" (the hint builders write "Cross)",
+/// "[Circle]"). Under the Xbox labels: the name standing alone ("[A]", "A)"), the brackets
+/// with it, as the original's picture is the button with its own ")" ("A)",
+/// `general_button_a.dds`).
 fn find_glyph(hint: &str) -> Option<(Glyph, usize, usize)> {
+    if labels() == Labels::Xbox {
+        return find_xbox_glyph(hint);
+    }
     if labels() != Labels::PlayStation {
         return None;
     }
@@ -835,6 +897,26 @@ fn find_glyph(hint: &str) -> Option<(Glyph, usize, usize)> {
 /// A hint line names a pad button, which [`set_hint`] draws as its glyph.
 pub fn hint_has_glyph(hint: &str) -> bool {
     find_glyph(hint).is_some()
+}
+
+/// [`find_glyph`] under the Xbox labels.
+fn find_xbox_glyph(hint: &str) -> Option<(Glyph, usize, usize)> {
+    let mut names: Vec<Glyph> = Glyph::ALL.to_vec();
+    names.sort_by_key(|g| std::cmp::Reverse(g.xbox_name().len()));
+    names.into_iter().find_map(|g| {
+        let name = g.xbox_name();
+        hint.match_indices(name).find_map(|(i, _)| {
+            let end = i + name.len();
+            let before = hint[..i].chars().next_back();
+            let after = hint[end..].chars().next();
+            let alone = matches!(before, None | Some('[') | Some('(') | Some(' '));
+            match after {
+                Some(']') if alone && before == Some('[') => Some((g, i - 1, end + 1)),
+                Some(')') | Some(']') if alone => Some((g, i, end + 1)),
+                _ => None,
+            }
+        })
+    })
 }
 
 /// A hint split at its button: the words before, the button (if the hint names one), and
@@ -861,14 +943,29 @@ pub fn hint_width(face: &crate::interface::Face, hint: &str, glyphs: &PadGlyphs)
 pub fn hint_width_font(font: &fnv_font::Font, hint: &str, glyphs: &PadGlyphs) -> f32 {
     let width = |s: &str| font.lines(s, None).into_iter().next().map_or(0.0, |l| l.width);
     let (glyph, before, after) = hint_parts(hint);
-    let glyph_w = glyph.map_or(0.0, |g| HINT_GLYPH_GAP + glyph_drawn(g, font.size, glyphs).map_or_else(|| width(g.name()), |(_, w, _)| w));
+    let glyph_w = glyph.map_or(0.0, |g| HINT_GLYPH_GAP + glyph_drawn(g, font.size, glyphs).map_or_else(|| width(&glyph_text(g)), |(_, w, _)| w));
     width(before) + glyph_w + width(after)
+}
+
+/// What a hint writes for its button while the picture is not loaded: the bracketed Xbox
+/// name its picture stands in for, else the PlayStation name.
+fn glyph_text(g: Glyph) -> String {
+    if labels() == Labels::Xbox { format!("[{}]", g.xbox_name()) } else { g.name().to_string() }
+}
+
+/// The glyph a bare button name stands for under the labels in use.
+fn named_glyph(name: &str) -> Option<Glyph> {
+    match labels() {
+        Labels::PlayStation => Glyph::named(name),
+        Labels::Xbox => Glyph::xbox_named(name),
+        Labels::Keys => None,
+    }
 }
 
 /// The width [`set_button`] draws a bare button `name` in.
 pub fn button_width(face: &crate::interface::Face, name: &str, glyphs: &PadGlyphs) -> f32 {
     let text_w = || face.font.lines(name, None).into_iter().next().map_or(0.0, |l| l.width);
-    match Glyph::named(name).filter(|_| labels() == Labels::PlayStation).and_then(|g| glyph_drawn(g, face.font.size, glyphs)) {
+    match named_glyph(name).and_then(|g| glyph_drawn(g, face.font.size, glyphs)) {
         Some((_, w, _)) => w,
         None => text_w(),
     }
@@ -917,7 +1014,7 @@ pub fn set_hint_marked(
             }
             None => {
                 // The picture is not loaded yet: write the name as text.
-                let name = line(g.name());
+                let name = line(&glyph_text(g));
                 crate::interface::set_marked(p, face, &name, x + width, base, color, mark.clone());
                 width += name.width;
             }
@@ -939,7 +1036,7 @@ pub fn set_button(
     color: Color,
     glyphs: &PadGlyphs,
 ) -> f32 {
-    match Glyph::named(name).filter(|_| labels() == Labels::PlayStation).and_then(|g| glyph_drawn(g, face.font.size, glyphs)) {
+    match named_glyph(name).and_then(|g| glyph_drawn(g, face.font.size, glyphs)) {
         Some((image, w, side)) => {
             let corner = Vec2::new(x, base - crate::interface::x_height(face) / 2.0 - side / 2.0);
             p.spawn((crate::interface::at(corner.x, corner.y, w, side), ImageNode { color, ..ImageNode::new(image) }));
@@ -967,6 +1064,10 @@ fn glyph_drawn(glyph: Glyph, size: f32, glyphs: &PadGlyphs) -> Option<(Handle<Im
 /// at the text's cap height, and the labelled buttons are drawn larger so their label
 /// text stays legible [design].
 fn glyph_share(g: Glyph) -> f32 {
+    // The original's pictures: a 64-pixel square with the button drawn in its middle.
+    if labels() == Labels::Xbox {
+        return 1.5;
+    }
     if g.is_face() {
         0.85
     } else {
@@ -2236,11 +2337,39 @@ mod tests {
         assert_eq!(find_glyph("[B] Goodbye"), None);
         assert_eq!(find_glyph("Accept"), None);
         assert_eq!(find_glyph("Select a card"), None);
-        // "Start" is an Xbox name too: under the Xbox or keyboard labels it stays text.
-        for l in [Labels::Xbox, Labels::Keys] {
-            set_labels(l);
-            assert_eq!(find_glyph("Start)"), None, "{l:?}");
-            assert_eq!(find_glyph("Exit Cross)"), None, "{l:?}");
+        // Under the keyboard labels nothing is a picture; under the Xbox labels "Start" is
+        // the original's Start picture and the PlayStation names stay text.
+        set_labels(Labels::Keys);
+        assert_eq!(find_glyph("Start)"), None);
+        assert_eq!(find_glyph("[A] Take"), None);
+        set_labels(Labels::Xbox);
+        assert_eq!(find_glyph("Start)"), Some((Glyph::Start, 0, 6)));
+        assert_eq!(find_glyph("Exit Cross)"), None);
+        set_labels(Labels::Keys);
+    }
+
+    #[test]
+    fn under_the_xbox_labels_a_hint_shows_the_originals_button_picture() {
+        set_labels(Labels::Xbox);
+        // The bracketed name is the picture's whole place: the picture has its own ")".
+        assert_eq!(find_glyph("Take All [X]"), Some((Glyph::Square, 9, 12)));
+        assert_eq!(find_glyph("[A] Open"), Some((Glyph::Cross, 0, 3)));
+        assert_eq!(find_glyph("Close [B]"), Some((Glyph::Circle, 6, 9)));
+        assert_eq!(find_glyph("Next [RT]"), Some((Glyph::R2, 5, 9)));
+        assert_eq!(find_glyph("Delete [Back]"), Some((Glyph::Select, 7, 13)));
+        // The original's own shape too.
+        assert_eq!(find_glyph("Exit A)"), Some((Glyph::Cross, 5, 7)));
+        // A letter inside a word is not a button; the D-pad and sticks stay text.
+        assert_eq!(find_glyph("MAX]"), None);
+        assert_eq!(find_glyph("Accept"), None);
+        assert_eq!(find_glyph("[D-Pad Up] Category"), None);
+        // A bare name for the Controls tab.
+        assert_eq!(named_glyph("LB"), Some(Glyph::L1));
+        assert_eq!(named_glyph("L1"), None);
+        assert_eq!(glyph_text(Glyph::Cross), "[A]");
+        for g in Glyph::ALL {
+            assert_eq!(Glyph::xbox_named(g.xbox_name()), Some(g));
+            assert!(g.xbox_texture().starts_with("textures\\interface\\shared\\button\\"), "{g:?}");
         }
         set_labels(Labels::Keys);
     }
