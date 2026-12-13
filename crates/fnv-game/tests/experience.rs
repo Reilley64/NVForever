@@ -278,3 +278,17 @@ fn educated_adds_two_skill_points_a_level() {
     let sheet = fnv_game::levelup::SkillSheet::of_player(&mut g, 3);
     assert_eq!(sheet.points, base + 2);
 }
+
+/// The level-up menu shows each skill's permanent value: what gear, chems and magazines
+/// add (the temporary modifier) is left out, as LevelUpMenu::InitLists reads
+/// GetPermanentActorValue (references/fnv_decomp @fnv 0x00785540).
+#[test]
+fn the_level_up_menu_shows_permanent_skill_values() {
+    let f = fixture();
+    let mut g = game(&f);
+    let skills = fnv_game::levelup::menu_skills(&g);
+    let before = fnv_game::levelup::SkillSheet::of_player(&mut g, 3).start;
+    g.extra.entry(FormId::PLAYER_REF).or_default().av_temporary.insert(skills[0], 10.0);
+    let sheet = fnv_game::levelup::SkillSheet::of_player(&mut g, 3);
+    assert_eq!(sheet.start, before, "a +10 from gear is not on the level-up sheet");
+}
