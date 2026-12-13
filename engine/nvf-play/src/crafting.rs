@@ -647,6 +647,7 @@ fn keys(
         if keys.any_just_pressed(less_keys.iter().copied()) || wheel < 0.0 || act("less") {
             to -= 1;
         }
+        to = jump_keys(|k| keys.just_pressed(k), to, most);
         let other_changed=to!=amount || make || back;
         let mut normal_confirmed=false;
         for &token in &normal_tokens {
@@ -1236,6 +1237,23 @@ type DrawState<'s>=(Local<'s,Option<EffectForms>>,Local<'s,Option<crate::menu::l
 /// What the tiled sheet's prompt shows now: the amount and the hints' names, so a switch
 /// of controller (Auto button style: an Xbox pad, then a PlayStation one) spawns it again
 /// as the hand-built menu's `View::labels` does [design].
+/// The "How many?" prompt's jumps, as the item menus' prompt (`crate::menu::quantity_keys`):
+/// Page Up and Page Down by ten, End to the most `most`; the controller's RB, LB and X
+/// (`crate::pad::QUANTITY_BUTTONS`; X with Enter: the most, then made). `to` before
+/// clamping.
+fn jump_keys(just: impl Fn(KeyCode) -> bool, mut to: i32, most: i32) -> i32 {
+    if just(KeyCode::PageUp) {
+        to = to.saturating_add(crate::menu::model::QUANTITY_JUMP);
+    }
+    if just(KeyCode::PageDown) {
+        to = to.saturating_sub(crate::menu::model::QUANTITY_JUMP);
+    }
+    if just(KeyCode::End) {
+        to = most;
+    }
+    to
+}
+
 fn tiled_key(quantity: Option<(i32, i32)>) -> (Option<(i32, i32)>, crate::pad::Labels) {
     (quantity, crate::pad::labels())
 }
@@ -2011,6 +2029,50 @@ End
             );
             assert_eq!(ran, 0, "OnMenuClose 1077 must unregister the QM_OKButton click handler");
         }
+    }
+
+    #[test]
+    fn the_quantity_prompt_jumps_ten_and_to_the_most() {
+        let press = |k: KeyCode| move |q: KeyCode| q == k;
+        assert_eq!(jump_keys(press(KeyCode::PageUp), 3, 50), 13);
+        assert_eq!(jump_keys(press(KeyCode::PageDown), 13, 50), 3);
+        assert_eq!(jump_keys(press(KeyCode::End), 3, 50), 50);
+        assert_eq!(jump_keys(press(KeyCode::Enter), 3, 50), 3);
+    }
+
+    /// The controller's buttons while the recipe menu's prompt is open, through
+    /// `crate::pad::menu_keys` as in the game: LB is Page Down, RB Page Up, X End and Enter
+    /// (the most, then made), not the recipe menu's own X (Accept, `KeyA`).
+    #[test]
+    fn the_recipe_prompt_takes_the_quantity_buttons_from_a_controller() {
+        use bevy::input::gamepad::{RawGamepadButtonChangedEvent, RawGamepadEvent};
+        let run = |button: GamepadButton| -> Vec<KeyCode> {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, bevy::state::app::StatesPlugin))
+                .insert_state(PlayState::Menu)
+                .init_resource::<crate::bindings::Bindings>()
+                .init_resource::<crate::pad::StickButtons>()
+                .init_resource::<crate::pad::MenuKeys>()
+                .insert_resource(crate::pause::Paused(false))
+                .add_plugins(crate::pad::InputSwitchPlugin)
+                .add_systems(PreUpdate, (crate::pad::update_stick_buttons, crate::pad::menu_keys).chain().after(crate::pad::InputSwitchSystems::Switch));
+            app.world_mut().resource_mut::<crate::bindings::Bindings>().device = crate::bindings::InputDevice::Controller;
+            let open = Open { category: FormId(0x900), station: None, filter: 0, selected: 0, first: 0, drawn: None, quantity: Some((1, 20)), pointer_pick: false, navigated: 0 };
+            app.insert_resource(RecipeMenu(Some(open)));
+            let pad = app.world_mut().spawn(Gamepad::default()).id();
+            app.update();
+            app.update();
+            app.world_mut().write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(pad, button, 1.0)));
+            app.update();
+            let keys = app.world().resource::<ButtonInput<KeyCode>>();
+            let mut v: Vec<KeyCode> = keys.get_just_pressed().copied().collect();
+            v.sort_by_key(|k| format!("{k:?}"));
+            v
+        };
+        assert_eq!(run(GamepadButton::LeftTrigger), vec![KeyCode::PageDown], "LB");
+        assert_eq!(run(GamepadButton::RightTrigger), vec![KeyCode::PageUp], "RB");
+        assert_eq!(run(GamepadButton::West), vec![KeyCode::End, KeyCode::Enter], "X");
+        assert_eq!(run(GamepadButton::South), vec![KeyCode::Enter], "A");
     }
 
     #[test]
