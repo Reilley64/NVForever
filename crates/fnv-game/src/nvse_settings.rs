@@ -91,12 +91,36 @@ fn live_display_size(g: &Game, key: &str) -> Option<f64> {
 }
 
 /// A setting's text: the live display size for `iSize W`/`iSize H`
-/// ([`live_display_size`]), else the INI text's value.
+/// ([`live_display_size`]), the camera's fields of view ([`camera_fov_text`]), else the
+/// INI text's value.
 fn setting_text(g: &mut Game, texts: &[String], key: &str) -> Option<String> {
     if let Some(v) = live_display_size(g, key) {
         return Some(number_text(v));
     }
-    g.ini.values(texts).get(key).cloned()
+    let ini = g.ini.values(texts).get(key).cloned();
+    if let Some(v) = camera_fov_text(&g.ui.camera, key, ini.as_deref()) {
+        return Some(v);
+    }
+    ini
+}
+
+/// `fDefaultWorldFOV:Display` and `fDefault1stPersonFOV:Display`, which are built-in
+/// settings in the original (75 and 55) that SetCameraFOV writes back [observed:
+/// references/fnv_decomp, `setting_eh_initializers.cpp` and SetCameraFOV in
+/// `tesscriptfunctions.cpp`; references/b42-optics-nvforever-diagnosis.md]: the last
+/// SetCameraFOV value, a SetNumericINISetting write, the settings page's, the INI text's,
+/// else the built-in default. `None` for any other key. B42 Optics reads them each aimed
+/// frame (`ln_B42Optics.txt`); -1 there zoomed its view to a degree.
+pub(crate) fn camera_fov_text(camera: &crate::functions::camera::CameraRequests, key: &str, ini: Option<&str>) -> Option<String> {
+    let first = match key {
+        "fdefaultworldfov:display" => false,
+        "fdefault1stpersonfov:display" => true,
+        _ => return None,
+    };
+    let pick = |t: (Option<f32>, Option<f32>)| if first { t.1 } else { t.0 };
+    let live = pick(camera.fov_set).or(pick(camera.ini_fov)).or(pick(camera.settings_fov)).map(f64::from);
+    let v = live.or_else(|| ini.and_then(|s| s.trim().parse::<f64>().ok())).unwrap_or(if first { 55.0 } else { 75.0 });
+    Some(number_text(v))
 }
 
 /// The functions of this file; `None` for any other name.
@@ -186,5 +210,21 @@ mod tests {
         assert_eq!(m.get("fdefaultfov:display").map(String::as_str), Some("75.0000"));
         assert_eq!(key(&[XVal::Str("uGridsToLoad".into())]), None);
         assert_eq!(number_text(80.0), "80");
+    }
+
+    #[test]
+    fn the_camera_fovs_answer_without_an_ini() {
+        let mut c = crate::functions::camera::CameraRequests::default();
+        assert_eq!(camera_fov_text(&c, "fdefaultworldfov:display", None).as_deref(), Some("75"));
+        assert_eq!(camera_fov_text(&c, "fdefault1stpersonfov:display", None).as_deref(), Some("55"));
+        assert_eq!(camera_fov_text(&c, "fdefaultworldfov:display", Some("90.0000")).as_deref(), Some("90"));
+        c.settings_fov = (Some(100.0), Some(70.0));
+        assert_eq!(camera_fov_text(&c, "fdefaultworldfov:display", Some("90")).as_deref(), Some("100"));
+        c.ini_fov = (Some(85.0), None);
+        assert_eq!(camera_fov_text(&c, "fdefaultworldfov:display", None).as_deref(), Some("85"));
+        c.fov_set = (Some(30.0), None);
+        assert_eq!(camera_fov_text(&c, "fdefaultworldfov:display", None).as_deref(), Some("30"));
+        assert_eq!(camera_fov_text(&c, "fdefault1stpersonfov:display", None).as_deref(), Some("70"));
+        assert_eq!(camera_fov_text(&c, "ugridstoload:general", None), None);
     }
 }

@@ -1681,7 +1681,17 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 || crate::nvse_jg_nif::is_camera_overlay_ref(f)
                 || g.world.placed.get(f).is_some()
                 || g.world.peek(f).is_some();
-            let published = if reference { g.scene.tree(f).map(|nodes| !want.is_empty() && nodes.iter().any(|node| node.name == want)) } else { None };
+            // On the player with separate rigs, the model of the camera in use: B42 Optics
+            // renames first-person nodes (`RenameNifBlock … 2`) only while
+            // `ModelHasBlock player "NewIS"` holds, in first person; read from the third-person
+            // rig it held on every aim, renamed again and lost the sighting node (it worked
+            // once per save) [observed: HTPC 2026-12-14, references/b42-optics-nvforever-diagnosis-2.md].
+            let view = if f == FormId::PLAYER_REF && g.scene.uses_separate_player_models() {
+                if g.senses.first_person { ModelView::FirstPerson } else { ModelView::ThirdPerson }
+            } else {
+                ModelView::Reference
+            };
+            let published = if reference { g.scene.tree_for(f, view).map(|nodes| !want.is_empty() && nodes.iter().any(|node| node.name == want)) } else { None };
             let found = published.unwrap_or_else(|| {
                 (!want.is_empty() && g.jippp.has_inserted_node(f, &want))
                     || model_of(g, f).is_some_and(|m| mesh_file_has_block(&format!("meshes\\{m}"), &want))
