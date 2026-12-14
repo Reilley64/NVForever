@@ -1253,6 +1253,9 @@ struct SightsLine {
     /// than they are held, and the gun was kept out instead (`keep_sights_ahead`); logged
     /// as the clip ends.
     kept_out: Option<f32>,
+    /// A B42-style scope: ISControl's fore-aft value this frame (`nvf_play::b42_scope::compensate`;
+    /// 0 with no clip moving the gun).
+    b42_isc: f32,
     /// This frame: a kNVSE replacement of the down-the-sights clip is in. Only then may a
     /// clip's own pose keep its distance from the eye (`iron_sights::kept_relief`, #6373):
     /// the stock clips are lined up as they always were.
@@ -1669,7 +1672,16 @@ impl Rig {
         let now = crate::iron_sights::Aim { eye: into.transform_point3(eye), sight: into.transform_point3(sight), barrel: into.transform_vector3(barrel) };
         let line = &mut self.sights_line;
         let held = line.held;
-        let aim = crate::iron_sights::to_line_up(&mut line.held, now, busy);
+        let mut aim = crate::iron_sights::to_line_up(&mut line.held, now, busy);
+        // A B42-style scope's ISControl compensator: the clip's sideways and vertical motion
+        // of the gun lined away by ISCHVComp, 0.3 of a backward one, so the scope stays on
+        // the eye as it fires [observed: ln_B42Optics.txt `B42O7`].
+        line.b42_isc = 0.0;
+        if let (Some(hv), Some(h), true) = (self.use_lens.then_some(self.scope_eye).flatten().and_then(|e| e.b42_hv), held, busy) {
+            let (lined_away, isc) = nvf_play::b42_scope::compensate(now.sight - h.sight, h.barrel.normalize_or_zero(), hv);
+            aim.sight += lined_away;
+            line.b42_isc = isc;
+        }
         let view = into.transform_vector3(view);
         let lined = crate::iron_sights::correction(aim.eye + view.normalize_or_zero() * relief, view, aim.sight, aim.barrel, share);
         let moved = lined * affine(self.animator.locals[t]);
@@ -1889,6 +1901,9 @@ struct Motion {
     /// The weapon's models as last drawn, third and first person: a script that sets them
     /// (`crate::weapon_models`) draws the weapon again.
     weapon_models: [Option<String>; 2],
+    /// Rebuild when the equipped instance gains or loses its B42 lens, even if the
+    /// model path stays the same (a live scope override or delayed equipment sync).
+    b42_mounted: bool,
     prefix: &'static str,
     /// The weapon's DNAM Hand Grip ([`Frame::grip`]).
     grip: Option<u8>,
@@ -2022,6 +2037,7 @@ impl Default for Motion {
             weapon: None,
             weapon_mods: 0,
             weapon_models: [None, None],
+            b42_mounted: false,
             prefix: UNARMED,
             grip: None,
             hands: WeaponHands::default(),
@@ -2932,7 +2948,7 @@ fn ensure_body(
     (parents, children): (Query<&ChildOf>, Query<&Children>),
     layered: Query<(), crate::place_layers::Layered>,
     (death, knock): (Res<crate::death_cam::DeathCam>, Res<crate::player_knockdown::PlayerKnockdown>),
-    (mut script, real, mut last_look): (Option<ResMut<nvf_play::script::ScriptState>>, Res<Time<Real>>, Local<f32>),
+    (mut script, real, mut last_look, b42, combat): (Option<ResMut<nvf_play::script::ScriptState>>, Res<Time<Real>>, Local<f32>, Option<Res<nvf_play::b42_scope::B42Scope>>, Option<Res<nvf_play::combat::Combat>>),
 ) {
     let (Some(world), Ok(world_root)) = (world, root.single()) else { return };
     // [design, #5771] A seamless door's crossing makes the other world root the current one
@@ -3025,9 +3041,14 @@ fn ensure_body(
     let m = &mut state.motion;
     let w = weapon.and_then(|id| world.actors.weapons.get(&id));
     let drawn = [false, true].map(|first| w.and_then(|w| w.model_for(first, weapon_mods)));
-    if !rebuilt && !force_weapon && m.weapon == weapon && m.weapon_mods == weapon_mods && m.weapon_models.iter().zip(drawn).all(|(a, b)| a.as_deref() == b) {
+    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    let b42_gun = weapon.zip(b42.as_deref()).and_then(|(w, b)| {
+        Some((combat.as_deref()?.b42_mount(b, w, weapon_mods, game)?, b.settings.hv_comp))
+    });
+    if !rebuilt && !force_weapon && m.weapon == weapon && m.weapon_mods == weapon_mods && m.weapon_models.iter().zip(drawn).all(|(a, b)| a.as_deref() == b) && m.b42_mounted == b42_gun.is_some() {
         return;
     }
+    m.b42_mounted = b42_gun.is_some();
     m.weapon = weapon;
     m.weapon_mods = weapon_mods;
     m.weapon_models = drawn.map(|d| d.map(str::to_string));
@@ -3144,12 +3165,19 @@ fn ensure_body(
                     // 3D scopes: the lens is drawn on an entity at the eyepiece, its disc
                     // (+Z of a Bevy circle) facing back up the barrel (−X), its up the
                     // model's +Y, its right +Z.
-                    rig.scope_eye = crate::scope_lens::eyepiece(&path);
+                    rig.scope_eye = match b42_gun {
+                        Some((g, hv)) => Some(crate::scope_lens::Eyepiece::b42(g, hv)),
+                        None => crate::scope_lens::eyepiece(&path),
+                    };
                     if let Some(e) = rig.scope_eye {
                         let turn = Quat::from_mat3(&Mat3::from_cols(Vec3::Z, Vec3::Y, Vec3::NEG_X));
                         let mount = commands.spawn((Name::new("Scope lens mount"), crate::scope_lens::LensMount { radius: e.radius }, Transform::from_translation(e.centre).with_rotation(turn), Visibility::Inherited)).id();
                         commands.entity(holder).add_child(mount);
-                        info!("scope lens: {path} eyepiece at ({:.2}, {:.2}, {:.2}), radius {:.2}", e.centre.x, e.centre.y, e.centre.z, e.radius);
+                        info!("scope lens: {path} eyepiece at ({:.2}, {:.2}, {:.2}), radius {:.2}{}", e.centre.x, e.centre.y, e.centre.z, e.radius, if b42_gun.is_some() { " (B42 Optics config)" } else { "" });
+                        if let Some((g, _)) = b42_gun {
+                            commands.entity(mount).insert(crate::b42_lens::B42Mount(g.clone()));
+                            crate::b42_lens::spawn(&mut commands, &mut models, mount, g);
+                        }
                     }
                     info!("player weapon model (First person): {}", if rig.sighting.is_some() { "a sighting node: aimed with the down-the-sights clips" } else { "no sighting node: aimed with the hip clips, the view zoomed" });
                 }
@@ -5860,7 +5888,7 @@ fn drive_body(
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
     mut anim: ResMut<WeaponAnim>,
-    (furniture, mut idles, mut seat, (mut pip, glance, mut check, mut glance_face), cams, first_fov, limbs, (death, knock), (zoom, combat, script, mut true_sights, scope, scope_overlay, mut lens3d, lens_sway), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
+    (furniture, mut idles, mut seat, (mut pip, glance, mut check, mut glance_face), cams, first_fov, limbs, (death, knock), (zoom, combat, script, mut true_sights, scope, scope_overlay, mut lens3d, lens_sway, mut b42), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
         Res<crate::furniture::BodyOverride>,
         ResMut<PlayerIdles>,
         ResMut<nvf_play::furniture::PlayerSeat>,
@@ -5869,7 +5897,7 @@ fn drive_body(
         (Option<Res<nvf_play::free_cam::FirstPersonFov>>, Option<Res<crate::Args>>, Option<Res<nvf_play::pipboy::touch_presentation::PipBoySize>>, Option<Res<crate::split::view::HalfAspect>>, Option<Res<nvf_play::pipboy::glance::GlanceSize>>),
         Option<Res<nvf_play::combat::PlayerLimbs>>,
         (Res<crate::death_cam::DeathCam>, Res<crate::player_knockdown::PlayerKnockdown>),
-        (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<Res<crate::scope_view::ScopeCompositeTargets>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
+        (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<Res<crate::scope_view::ScopeCompositeTargets>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>, Option<ResMut<nvf_play::b42_scope::B42Scope>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
     (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (posed_by_mod, root_by_mod)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::codemod_p4a::PlayerPosedByMod>>, Option<Res<nvf_play::codemod_p4a::RootMotionOverride>>)),
@@ -6511,7 +6539,18 @@ fn drive_body(
         let (asked_fov, args, ..) = &first_fov;
         asked_fov.as_ref().and_then(|f| f.0).or_else(|| args.as_ref().map(|a| a.viewmodel_fov)).unwrap_or(FIRST_PERSON_FOV)
     };
+    // A B42-style scope narrows it to the weapon's Sight FOV while scoped, over its timer
+    // (`nvf_play::b42_scope`), and puts the eye back from the lens as it does [observed:
+    // ln_B42Optics.txt `B42O3`, `B42O7`]. The sway keeps the player's own size.
+    let b42_eye = body.first.as_ref().and_then(|f| f.scope_eye).filter(|e| e.b42_hv.is_some());
+    let b42_fov = b42.as_deref().filter(|b| b42_eye.is_some() && b.showing()).map(|b| viewmodel_fov + (b.base - viewmodel_fov) * b.share);
+    if let (Some(fov), Some(f), Some(g)) = (b42_fov, body.first.as_mut(), b42.as_deref().and_then(|b| b.current())) {
+        if let Some(e) = f.scope_eye.as_mut() {
+            e.relief = g.eye_distance(fov);
+        }
+    }
     let sway_share = arms_magnification(1.0, FIRST_PERSON_FOV) / arms_magnification(1.0, viewmodel_fov).max(1e-3);
+    let viewmodel_fov = b42_fov.unwrap_or(viewmodel_fov);
     // The arms sway in first person by themselves: not under the full Pip-Boy or an idle; under the
     // live one (the glance) a little, with no weapon's doings (it is hidden).
     let live = pip.live && pipboy.is_some();
@@ -6660,7 +6699,9 @@ fn drive_body(
         }
     }
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
-    let lens_aim = lens3d.as_deref().is_some_and(|l| l.on) && has_lens && combat.as_deref().is_some_and(|c| c.player_weapon_scoped(game));
+    // A B42 lens (the B42-style scopes tweak) aims through it whatever the 3D scopes switch.
+    let b42_lens = body.first.as_ref().and_then(|f| f.scope_eye).is_some_and(|e| e.b42_hv.is_some());
+    let lens_aim = (lens3d.as_deref().is_some_and(|l| l.on) || b42_lens) && has_lens && combat.as_deref().is_some_and(|c| c.player_weapon_scoped(game));
     if let Some(f) = body.first.as_mut() {
         f.use_lens = lens_aim;
         f.refresh_sighting_entity_gated(&sighting_nodes, !sighting_changed.is_empty());
@@ -6807,6 +6848,13 @@ fn drive_body(
         let forward = Vec3::from_array(nvf_play::space::look_dir(player.heading, player.pitch));
         place_lens(f, eye, forward, Vec3::new(k, depth_scale, k), shift, ahead, turn, &mut transforms);
         lens_k = k;
+        // What the B42-style scope's lens reads of how it is drawn (`b42_lens`, `scope_view`).
+        if let Some(b) = b42.as_deref_mut().filter(|_| b42_eye.is_some()) {
+            let drawn = nvf_play::b42_scope::DrawnScope { fov: first_fov, arms_k: k, isc: f.sights_line.b42_isc };
+            if b.drawn != drawn {
+                b.drawn = drawn;
+            }
+        }
     }
     let idle_view = first.and_then(|(_, v)| v).map(|mut v| {
         v.rotation = Quat::from_rotation_z(held - player.heading) * v.rotation;

@@ -23,6 +23,7 @@ pub mod activate;
 pub mod visual_root_cache;
 pub mod aid;
 pub mod aim_zoom;
+pub mod b42_scope;
 pub mod touch_action_presentation;
 pub mod touch_movement;
 pub mod ambient;
@@ -684,6 +685,7 @@ impl Plugin for PlayPlugin {
             .init_resource::<live_tool::LiveTool>()
             .add_systems(PreUpdate, live_tool::settle)
             .add_plugins(aim_zoom::AimZoomPlugin)
+            .add_plugins(b42_scope::B42ScopePlugin)
             .add_plugins(save::SavePlugin)
             .add_plugins(main_menu::MainMenuPlugin)
             .add_plugins(lobby::LobbyPlugin)

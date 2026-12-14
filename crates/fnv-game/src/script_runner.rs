@@ -171,6 +171,25 @@ impl SrState<'_> {
 /// `Data\NVSE\plugins\scripts\ln_RealtimePipBoyMap.txt`; no DLL or source code consulted].
 const REALTIME_PIP_BOY_MAP: &str = "ln_RealtimePipBoyMap.txt";
 
+/// The files the engine's B42-style scopes stand in for (`nvf-play` `b42_scope`, a local
+/// patch): B42 Optics' and ISControl's [observed: B42 Optics 0.21b, ISControl 2.3].
+pub const NATIVE_B42_FILES: [&str; 2] = ["ln_B42Optics.txt", "ln_ISControl.txt"];
+
+/// The player's B42-style scopes tweak is on: [`NATIVE_B42_FILES`] are withheld.
+static NATIVE_B42: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Withhold [`NATIVE_B42_FILES`] from the next moments' runs (or run them again).
+pub fn set_native_b42_scopes(on: bool) {
+    NATIVE_B42.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Why the B42-style scopes withhold the file at `path`, if they do.
+fn native_b42_withholds(path: &str) -> Option<&'static str> {
+    let name = file_name(path);
+    (NATIVE_B42.load(std::sync::atomic::Ordering::Relaxed) && NATIVE_B42_FILES.iter().any(|f| name.eq_ignore_ascii_case(f)))
+        .then_some("the B42-style scopes tweak does its work natively (the mod's files are read as data)")
+}
+
 fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
@@ -263,6 +282,7 @@ impl<'a> Game<'a> {
     fn sr_withheld(&self, path: &str) -> Option<&'static str> {
         (file_name(path).eq_ignore_ascii_case(REALTIME_PIP_BOY_MAP) && crate::ui_loading::realtime_pip_boy_map_withheld(&self.ui_tree))
             .then_some("Realtime Pip-Boy Map's Modern Minimap override is withheld (Depth Resolve unavailable)")
+            .or_else(|| native_b42_withholds(path))
     }
 
     /// Whether any discovered or registered Script Runner file matches `m`.
@@ -449,6 +469,17 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
 #[cfg(test)]
 mod tests {
     use super::{AddedNames, Moment, Prefix};
+
+    #[test]
+    fn the_b42_style_scopes_withhold_b42_optics_and_iscontrol_only() {
+        // The switch is process-wide; no other test runs these two files.
+        super::set_native_b42_scopes(true);
+        assert!(super::native_b42_withholds("nvse\\plugins\\scripts\\ln_B42Optics.txt").is_some());
+        assert!(super::native_b42_withholds("ln_iscontrol.TXT").is_some());
+        assert!(super::native_b42_withholds("nvse\\plugins\\scripts\\ln_B42Inertia.txt").is_none());
+        super::set_native_b42_scopes(false);
+        assert!(super::native_b42_withholds("ln_B42Optics.txt").is_none());
+    }
 
     #[test]
     fn added_names_are_one_summary_and_other_warnings_stay_apart() {

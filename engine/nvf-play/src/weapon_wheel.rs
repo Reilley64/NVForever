@@ -1228,6 +1228,32 @@ mod tests {
             .add_systems(Update,read);
         app
     }
+    /// A B42-style scope up holds the hotkeys (`ControlHold::scope`): the key's tap does nothing.
+    #[test]
+    fn a_b42_scope_up_holds_the_hotkeys() {
+        use bevy::input::keyboard::{Key, KeyboardInput};
+        use bevy::input::ButtonState;
+        for scoped in [false, true] {
+            let mut app = touch_app();
+            app.insert_resource(crate::bindings::ControlHold { scope: scoped, ..default() });
+            let key = app.world().resource::<crate::bindings::Bindings>().get(CONTROLS[AMMO_SWAP]).key.unwrap();
+            let press = KeyboardInput { key_code: key, logical_key: Key::Character("2".into()), state: ButtonState::Pressed, text: None, repeat: false, window: Entity::PLACEHOLDER };
+            app.world_mut().write_message(press.clone());
+            app.update();
+            app.world_mut().write_message(KeyboardInput { state: ButtonState::Released, ..press });
+            app.update();
+            app.update();
+            assert_eq!(app.world().resource::<PlayerControl>().ammo_swap, !scoped, "scoped {scoped}");
+        }
+        assert!(crate::bindings::ControlHold::scope_holds(crate::bindings::Control::Hotkey1));
+        assert!(crate::bindings::ControlHold::scope_holds(crate::bindings::Control::MenuMode));
+        assert!(crate::bindings::ControlHold::scope_holds(crate::bindings::Control::TogglePov));
+        assert!(crate::bindings::ControlHold::scope_holds(crate::bindings::Control::Sprint));
+        for c in [crate::bindings::Control::Use, crate::bindings::Control::Block, crate::bindings::Control::Forward, crate::bindings::Control::ReadyItem, crate::bindings::Control::CrouchSneak] {
+            assert!(!crate::bindings::ControlHold::scope_holds(c), "{c:?}");
+        }
+    }
+
     #[test]
     fn touch_release_uses_actual_ammo_swap_without_synthetic_hardware() {
         let mut app=touch_app();

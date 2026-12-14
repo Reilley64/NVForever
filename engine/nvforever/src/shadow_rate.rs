@@ -42,7 +42,7 @@
 //! While multiple active 3D views consume directional shadows, all cascades draw
 //! every frame: the renderer reuses view-local shadow array layers between cameras.
 //! Holding the last camera's maps would pair them with another camera's matrices.
-//! The water mirror (reflection.rs) is the exception: on a schedule it is given the
+//! Compatible water mirrors, extra cameras and scope lenses are given the
 //! main camera's cascades every frame, so both views draw the same maps into the same
 //! layers and a held layer is right for either (#2674). Its reflected shadows then
 //! cover what the main camera's cascades cover; past that the reflection is sunlit.
@@ -345,7 +345,7 @@ fn staggered() -> bool {
 #[derive(Resource, Default)]
 pub(crate) struct MirrorShadowShare(pub Option<(Entity, Entity)>);
 
-/// The main camera and all secondary cameras (water mirror and B42 Optics extra cameras)
+/// The main camera and all secondary cameras (water mirror, extra cameras and scope lenses)
 /// sharing the main camera's directional shadow maps this frame ([`hold_cascades`]), for
 /// [`share_mirror_casters`].
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,6 +435,7 @@ pub(crate) fn hold_cascades(
             Has<FlyCam>,
             Has<crate::reflection::ReflectionCamera>,
             Has<crate::extra_camera::ExtraCameraTag>,
+            Has<crate::scope_view::LensCamera>,
         ),
         With<Camera3d>,
     >,
@@ -463,17 +464,17 @@ pub(crate) fn hold_cascades(
     } else {
         &[]
     };
-    // Secondary views (water mirror and B42 Optics extra cameras) share the main camera's
+    // Secondary views (water mirror, extra cameras and scope lenses) share the main camera's
     // directional shadow maps when their directional lights match. An unmatched
     // light can shift or overwrite the shared texture layers [design].
-    let mut world_views = views.iter().filter(|(_, c, _, fly, mirror, extra)| c.is_active && *fly && !*mirror && !*extra);
+    let mut world_views = views.iter().filter(|(_, c, _, fly, mirror, extra, lens)| c.is_active && *fly && !*mirror && !*extra && !*lens);
     let main = world_views.next().filter(|_| world_views.next().is_none());
     let mut shared_targets: Vec<(Entity, isize, bool)> = Vec::new();
-    if let Some((main_e, _, main_layers, _, _, _)) = main {
+    if let Some((main_e, _, main_layers, ..)) = main {
         if !schedule.is_empty() {
             let main_layers = main_layers.unwrap_or_default();
-            for (entity, cam, sec_layers, _, is_mirror, is_extra) in &views {
-                if !cam.is_active || (!is_mirror && !is_extra) || shared_targets.len() >= 4 {
+            for (entity, cam, sec_layers, _, is_mirror, is_extra, is_lens) in &views {
+                if !cam.is_active || (!is_mirror && !is_extra && !is_lens) || shared_targets.len() >= 4 {
                     continue;
                 }
                 let sec_layers = sec_layers.unwrap_or_default();
@@ -503,7 +504,7 @@ pub(crate) fn hold_cascades(
     // camera's maps cannot stand in for another camera next frame. Count the
     // union across lights, excluding inactive/disjoint cameras, empty lists and secondary
     // cameras that share the main camera's maps.
-    let mut shadowed_views = views.iter().filter(|(entity, camera, layers, _, _, _)| {
+    let mut shadowed_views = views.iter().filter(|(entity, camera, layers, ..)| {
         camera.is_active
             && !shared_targets.iter().any(|&(t, _, _)| t == *entity)
             && all_lights.iter().any(|(_, light, cascades, _, light_layers)| {
@@ -557,7 +558,7 @@ pub(crate) fn hold_cascades(
     // Every frame, drawn or held, so shared secondary cameras' shadows do not change fit
     // with the schedule: the earliest-order sharing view draws (on drawn frames) and all
     // other sharing views (including main) reuse its maps.
-    if let (Some((main_e, main_cam, _, _, _, _)), false) = (main, shared_targets.is_empty()) {
+    if let (Some((main_e, main_cam, ..)), false) = (main, shared_targets.is_empty()) {
         if let Some(share) = share.as_mut() {
             share.0 = shared_targets
                 .iter()
@@ -896,6 +897,15 @@ mod tests {
     /// only to the main camera forces both views to draw their own layouts [design].
     #[test]
     fn extra_camera_shares_main_sun_cascades_and_keeps_staggered_hold() {
+        check_secondary_sharing(crate::extra_camera::ExtraCameraTag);
+    }
+
+    #[test]
+    fn scope_lens_shares_compatible_shadows_only() {
+        check_secondary_sharing(crate::scope_view::LensCamera);
+    }
+
+    fn check_secondary_sharing(tag: impl Component) {
         let mut world = World::new();
         world.insert_resource(PerformanceShadows(true));
         world.init_resource::<HoldDirectionalShadowMaps>();
@@ -907,7 +917,7 @@ mod tests {
         schedule.add_systems(hold_cascades);
         let fly = FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 };
         let main = world.spawn((Camera3d::default(), Camera { order: 0, ..default() }, fly, RenderLayers::from_layers(&[0, 2]))).id();
-        let extra = world.spawn((Camera3d::default(), Camera { order: -10, ..default() }, crate::extra_camera::ExtraCameraTag, RenderLayers::layer(0))).id();
+        let extra = world.spawn((Camera3d::default(), Camera { order: -10, ..default() }, tag, RenderLayers::layer(0))).id();
         let sun = world.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, RenderLayers::layer(0))).id();
         for k in 1..=3u32 {
             let mut sun_c = Cascades::default();

@@ -100,6 +100,16 @@ pub struct TweakSettings {
     /// the Pip-Boy blurred; photo mode's lens blur is its own [design: the owner's request 2026-12-14; the original's `bDoDepthOfField`
     /// in `[Imagespace]` is not read].
     pub no_depth_of_field: bool,
+    /// B42-style scopes: a scoped gun with a B42 Optics config (`Config\B42Optics\Guns`)
+    /// aims as that mod does, natively: the world unzoomed, the gun brought close, the
+    /// magnified world in its lens with an eyebox shadow, a zoom step on the wheel or the
+    /// D-pad; the mod's scripts are not run (`crate::b42_scope`) [design: the owner's
+    /// request 2026-12-14; local patch].
+    pub b42_scopes: bool,
+    /// Clear Scope (with B42-style scopes): no eyebox blackout when the gun is off the eye,
+    /// and the lens picture clamped at its edge rather than repeated [design: the owner's
+    /// request 2026-12-14, after Nexus mod 95022 "Clear Scope for B42 Optics"; on by default].
+    pub b42_clear_scope: bool,
     /// `bRemoveSneakLabel`: no [HIDDEN] / [DETECTED] label while sneaking.
     pub no_sneak_label: bool,
     /// `bVatsExitKey`: a right click ends a kill camera.
@@ -866,6 +876,8 @@ impl Default for TweakSettings {
             no_reputation_messages: false,
             no_explosion_blur: false,
             no_depth_of_field: false,
+            b42_scopes: false,
+            b42_clear_scope: true,
             no_sneak_label: false,
             kill_cam_exit_key: false,
             numbered_terminal_keys: false,
@@ -1402,6 +1414,8 @@ impl Plugin for TweaksPlugin {
         switch!(app, "no-loading-tips", "No Loading Tips", "Loading screens show their picture without the tip. (Stewie's Tweaks bDisableLoadingScreenTips)", no_loading_tips);
         switch!(app, "no-explosion-blur", "No Explosion Blur", "A blast close by does not blur the screen. (Stewie's Tweaks bDisableExplosionInFaceIMOD)", no_explosion_blur);
         switch!(app, "no-depth-of-field", "No Depth of Field", "Nothing blurs the picture by depth: not in a conversation, VATS, down the sights, behind the Pip-Boy or an effect. Photo mode's own blur stays.", no_depth_of_field);
+        switch!(app, "b42-scopes", "B42-Style Scopes", "Guns with a B42 Optics config aim as that mod does: world unzoomed, scope at the eye, magnified lens; the wheel or D-pad steps its zoom. Hotkeys wait while scoped; the mod's scripts don't run.", b42_scopes);
+        switch!(app, "b42-clear-scope", "B42 Clear Scope", "With B42-Style Scopes: the lens never blacks out when the gun is off the eye (only its fade), and its picture stops at its edge instead of repeating. (Clear Scope for B42 Optics)", b42_clear_scope);
         switch!(app, "no-chem-wore-off", "No Chem Wore-Off Effect", "A chem wearing off plays no screen effect. (Stewie's Tweaks bRemoveChemWarnOffIMOD)", game.no_chem_wore_off_effect);
         // ---- VATS ----
         switch!(app, "kill-cam-exit-key", "Skip Kill Camera", "A right click ends a kill camera at once. (Stewie's Tweaks bVatsExitKey)", kill_cam_exit_key);

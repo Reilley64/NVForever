@@ -227,6 +227,7 @@ pub mod dialogue_capture;
 mod terminal_view;
 mod scope_lens;
 mod scope_view;
+mod b42_lens;
 mod poker_view;
 mod slots_view;
 mod caravan_pot;
@@ -3198,6 +3199,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         dialogue_pipboy::install(&mut app);
         // A weapon's scope: its picture, night vision and sway (scope_view.rs).
         app.add_plugins(scope_view::ScopeViewPlugin);
+        app.add_plugins(b42_lens::B42LensPlugin);
         // The poker table (poker_view.rs).
         app.add_plugins(poker_view::PokerViewPlugin);
         // The Caravan table in 3D (caravan_view.rs).

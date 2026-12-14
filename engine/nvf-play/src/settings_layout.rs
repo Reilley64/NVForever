@@ -671,7 +671,7 @@ mod shared_table_tests {
         discovered-sound level-sound-every-a level-sound-a level-sound-every-b level-sound-b xp-multiplier \
         no-xp-messages no-karma-messages no-quest-failed no-location-popup no-objective-popup disable-fast-travel \
         midair-fast-travel fast-travel-enemies fast-travel-encumbered no-red-crosshair hide-enemy-markers \
-        no-sneak-label no-reputation-messages no-combat-music no-loading-tips no-explosion-blur no-depth-of-field no-chem-wore-off \
+        no-sneak-label no-reputation-messages no-combat-music no-loading-tips no-explosion-blur no-depth-of-field b42-scopes b42-clear-scope no-chem-wore-off \
         kill-cam-exit-key skip-skill-page no-empty-book-message recipe-caps weapon-ammo-use book-effects \
         deselect-hotkeys map-remembers terminal-number-keys faster-hacking dialogue-music dialogue-radio \
         console-skips-player holster-real-time power-armor-no-screen-blood no-red-crosshair-cloaked \

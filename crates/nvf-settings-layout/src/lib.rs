@@ -732,6 +732,8 @@ pub const SECTIONS: &[Section] = &[
             "tweak-aim-turn-x",
             "tweak-aim-turn-y",
             "tweak-scope-delay",
+            "tweak-b42-scopes",
+            "tweak-b42-clear-scope",
         ],
     ),
     group_section(

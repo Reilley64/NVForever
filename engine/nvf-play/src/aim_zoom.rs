@@ -75,6 +75,8 @@ pub struct AimZoom {
     /// scopes it blends smoothly toward the lens's full `sight` FOV over the zoom so
     /// sensitivity does not jump when the lens comes up (including across Scope Delay).
     sensitivity_fov: Option<f32>,
+    /// A B42-style scope set `main` to 0: held so while zooming out.
+    b42: bool,
 }
 
 /// With a 3D scope (`Scope3d`) the main view goes only this share of the way to the
@@ -220,6 +222,10 @@ pub struct Scope {
     /// Shown in the first-person weapon's lens (a 3D scope, `Scope3d`) instead of the
     /// full-screen picture: the arms and the weapon stay drawn.
     pub lens_3d: bool,
+    /// A B42-style scope (`crate::b42_scope`, the player's tweak): in the lens of the
+    /// weapon's B42 Optics config, the main view not zoomed at all, up at the start of the
+    /// aim; `lens_3d` too.
+    pub b42: bool,
 }
 
 /// 3D scopes (docs/design/scope-3d-lens.md, a test version): the zoomed world is drawn in
@@ -272,7 +278,7 @@ pub(crate) fn zoom(
     anim: Res<WeaponAnim>,
     combat: Option<Res<Combat>>,
     script: Option<Res<crate::script::ScriptState>>,
-    (free, photo, vats, kill_cam): (Option<Res<FreeCam>>, Option<Res<crate::photo_mode::PhotoMode>>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::kill_cam::KillCam>>),
+    (free, photo, vats, kill_cam, b42): (Option<Res<FreeCam>>, Option<Res<crate::photo_mode::PhotoMode>>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::kill_cam::KillCam>>, Option<Res<crate::b42_scope::B42Scope>>),
     mut z: ResMut<AimZoom>,
     mut scope: ResMut<Scope>,
     lens: Res<Scope3d>,
@@ -305,7 +311,8 @@ pub(crate) fn zoom(
     let sight = combat.as_deref().filter(|c| !c.player_sights_held_down()).and_then(|c| c.sight_fov_with(game)).filter(|_| playing && control.aiming && control.weapon_out && anim.ready);
     // The player's tweak: the wheel zooms a scope in (up) and out, from half to double
     // its Sight FOV; set again each time the scope comes up [design: docs/design/tweaks.md].
-    if !scope.on {
+    // A B42-style scope steps its own zoom with the wheel (`crate::b42_scope`).
+    if !scope.on || scope.b42 {
         z.scope_zoom = 0.0;
     } else if tweaks.as_ref().is_some_and(|t| t.scope_wheel_zoom) {
         let notches = scroll.as_ref().map_or(0.0, |s| s.delta.y);
@@ -330,15 +337,19 @@ pub(crate) fn zoom(
         NIGHT_SCOPE_UP.store(capable, std::sync::atomic::Ordering::Relaxed);
         let (model, _) = scope?;
         let wanted = !tweaks.as_ref().is_some_and(|t| t.night_vision_toggle) || night_vision_wanted(tweaks.as_ref().is_some_and(|t| t.night_vision_off_first));
-        Some(Scope { on: true, weapon: Some(w), model: Some(model), night_vision: capable && wanted, sight_fov: deg, lens_3d: lens.on && lens.lens })
+        // The player's B42-style scopes tweak for a weapon with a B42 Optics config.
+        let b42 = b42.as_deref().is_some_and(|b| b.gun(w).is_some());
+        Some(Scope { on: true, weapon: Some(w), model: Some(model), night_vision: capable && wanted, sight_fov: deg, lens_3d: b42 || (lens.on && lens.lens), b42 })
     });
-    // A 3D scope zooms the main view only a little, from the start of the aim.
+    // A 3D scope zooms the main view only a little, from the start of the aim; a B42-style
+    // one not at all (`SetSightFOV` to the world's) [observed: ln_B42Optics.txt `B42O1`].
     if let Some(s) = &scoped {
-        z.main = if s.lens_3d { LENS_MAIN_SHARE } else { 1.0 };
+        z.main = if s.b42 { 0.0 } else if s.lens_3d { LENS_MAIN_SHARE } else { 1.0 };
+        z.b42 = s.b42;
     } else if tweaks.as_ref().is_some_and(|t| t.no_sight_zoom) {
         // The player's tweak: iron sights do not zoom [design: docs/design/tweaks.md].
         z.main = 0.0;
-    } else if sight.is_some() || z.main == 0.0 {
+    } else if sight.is_some() || (z.main == 0.0 && !z.b42) {
         z.main = 1.0;
     }
     // The player's tweak times a scope's zoom its own way [design: docs/design/tweaks.md]:
@@ -380,7 +391,8 @@ pub(crate) fn zoom(
     }
     // The player's tweak holds the scope back a while after it would come up [design:
     // docs/design/tweaks.md].
-    let ready = scoped.as_ref().is_some_and(|s| scope_ready(s.lens_3d, z.blend));
+    // A B42-style scope comes up with the aim and fades in on its own timer (`b42_scope`).
+    let ready = scoped.as_ref().is_some_and(|s| scope_ready(s.lens_3d && !s.b42, z.blend));
     z.ready_for = if ready { z.ready_for + time.delta_secs().min(0.25) } else { 0.0 };
     let delay = tweaks.as_ref().map_or(0.0, |t| t.scope_delay_ms) / 1000.0;
     let scoped = scoped.filter(|_| ready && (delay <= 0.0 || z.ready_for >= delay)).unwrap_or_default();
@@ -394,7 +406,9 @@ pub(crate) fn zoom(
                 scoped.sight_fov,
                 if scoped.night_vision { "a night-vision scope" } else { "a plain scope" }
             );
-            if scoped.lens_3d {
+            if scoped.b42 {
+                info!("scope: shown in the weapon's B42 lens (B42-style scopes), the main view not zoomed");
+            } else if scoped.lens_3d {
                 info!("scope: shown in the weapon's lens (3D scope), the main view zoomed {LENS_MAIN_SHARE} of the way");
             }
         } else if !scoped.on && scope.on {
@@ -415,7 +429,7 @@ pub(crate) fn zoom(
         p.fov = fov;
     }
     z.applied = Some(fov);
-    z.sensitivity_fov = Some(if z.main == 0.0 {
+    z.sensitivity_fov = Some(if z.main == 0.0 && !z.b42 {
         base
     } else if z.main == 1.0 {
         fov
@@ -436,6 +450,7 @@ pub(crate) fn zoom(
         z.sight = None;
         z.main = 1.0;
         z.sensitivity_fov = None;
+        z.b42 = false;
         info!("aim zoom: back to the unzoomed view (vertical {:.1}°)", base.to_degrees());
     }
 }
@@ -528,6 +543,46 @@ mod tests {
         }
         assert!(app.world().resource::<Scope>().on);
         assert!(scope_ready(false, 0.0) && !scope_ready(true, 0.5) && scope_ready(true, 1.0));
+    }
+
+    #[test]
+    fn a_b42_scope_comes_up_at_once_and_leaves_the_view_unzoomed() {
+        let mut app = scoped_app(false);
+        let mut b42 = crate::b42_scope::B42Scope::default();
+        b42.on = true;
+        b42.guns.insert(FormId(7), crate::b42_scope::GunOptics::parse("1.134|-0.764|10.132|0|0|5|0|weapons\\scope\\varmit_o|B42\\Optics\\LensN.nif").unwrap());
+        app.insert_resource(b42);
+        let cam = app.world_mut().query_filtered::<Entity, With<PlayerCamera>>().single(app.world()).unwrap();
+        let base = vertical_fov(75.0);
+        app.update();
+        app.update();
+        let scope = app.world().resource::<Scope>().clone();
+        assert!(scope.on && scope.b42 && scope.lens_3d, "{scope:?}");
+        for _ in 0..12 {
+            app.update();
+            let Projection::Perspective(p) = app.world().get::<Projection>(cam).unwrap() else { panic!() };
+            assert!((p.fov - base).abs() < 1e-6, "the world view does not zoom: {}", p.fov.to_degrees());
+        }
+        let zoom = app.world().resource::<AimZoom>();
+        assert_eq!(zoom.blend, 1.0);
+        // Pixel velocity follows the scope, even though the world camera stays unzoomed.
+        let expected = (vertical_fov(scope.sight_fov) * 0.5).tan() / (base * 0.5).tan();
+        assert!((zoom.pixel_velocity_scale() - expected).abs() < 1e-6);
+        // Let go: down at once, and the view stays unzoomed while the zoom runs out.
+        app.world_mut().resource_mut::<PlayerControl>().aiming = false;
+        for _ in 0..12 {
+            app.update();
+            assert!(!app.world().resource::<Scope>().on);
+            let Projection::Perspective(p) = app.world().get::<Projection>(cam).unwrap() else { panic!() };
+            assert!((p.fov - base).abs() < 1e-6, "zooming out: {}", p.fov.to_degrees());
+        }
+        // The tweak off: the full-screen scope as before.
+        app.world_mut().resource_mut::<crate::b42_scope::B42Scope>().on = false;
+        app.world_mut().resource_mut::<PlayerControl>().aiming = true;
+        app.update();
+        app.update();
+        let scope = app.world().resource::<Scope>().clone();
+        assert!(scope.on && !scope.b42 && !scope.lens_3d);
     }
 
     #[test]
