@@ -1981,7 +1981,7 @@ mod wheel_hold_tests {
                 .add_systems(Update, quantity_keys);
             app.world_mut().resource_mut::<crate::bindings::Bindings>().device = crate::bindings::InputDevice::Controller;
             let mut m = MenuModel::test_empty(Mode::Container(FormId(0x100)));
-            m.quantity = Some(model::Quantity { cmd: Command::One, side: Side::Player, row: 0, max: 50, amount: 25, label: None });
+            m.quantity = Some(model::Quantity { cmd: Command::One, side: Side::Player, row: 0, item: None, max: 50, amount: 25, label: None });
             app.insert_resource(ActiveMenu(Some(m)));
             let pad = app.world_mut().spawn(Gamepad::default()).id();
             app.update();
