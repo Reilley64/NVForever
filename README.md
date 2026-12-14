@@ -1,111 +1,133 @@
 # NVForever
 
-An open-source, clean-room reimplementation of the **Fallout: New Vegas** engine, in the
-spirit of OpenMW. It runs on the data files of *your own copy* of the game; it ships no
-Bethesda content and contains no Bethesda or Gamebryo code.
+This is Reilley64's personal fork of [NVForever](https://github.com/LootJunkieAzza/NVForever),
+an open-source engine for *Fallout: New Vegas*. I use it to play on Linux with a controller.
+You need your own copy of the game. This repository contains no game data.
 
-NVForever is not affiliated with or endorsed by Bethesda Softworks, ZeniMax Media,
-Microsoft or Obsidian Entertainment. See [LEGAL.md](LEGAL.md).
+## What's different in this fork
 
-## Getting started
+[Build this fork from source](#building-from-source) to use these changes. The
+[official releases](https://github.com/LootJunkieAzza/NVForever/releases) come from
+the upstream project.
 
-1. Own and install *Fallout: New Vegas* (base game; DLC optional).
-2. Download a build from the [releases page](https://github.com/LootJunkieAzza/NVForever/releases)
+- Install B42 Optics separately and turn on **B42-Style Scopes** under **Tweaks**.
+  The engine reads the mod's files without running its scripts. Only the lens zooms.
+  **B42 Clear Scope** keeps the lens visible as you move.
+- Steam Input gyro and the right stick work together without switching the button
+  prompts to keyboard and mouse.
+- The lockpicking menu uses the original stick layout. You can use the left stick to
+  select limbs in V.A.T.S. and on the Pip-Boy's CND page. In quantity menus, the
+  bumpers change the count by ten and X confirms the full stack.
+- On Linux, the renderer can use FSR 4 through [fsr4up-vk](https://github.com/auz466/fsr4up-vk).
+- The level-up screen shows permanent skill values without bonuses from gear or chems.
+  You can turn on the *Fallout 3* repair cap or turn off depth of field.
+- Silent Running affects sneak detection. Radio volume and filtered voices follow the
+  original Windows game.
+
+## Clean-room policy
+
+The upstream project follows [clean-room rules](CONTRIBUTING.md#clean-room-rules).
+This fork does not. Some patches use findings from decompiled game code to match
+the original game's lockpicking and sneak detection. Keep those patches and findings
+out of upstream issues and pull requests.
+
+Neither project has any affiliation with Bethesda Softworks, ZeniMax Media, Microsoft
+or Obsidian Entertainment. [LEGAL.md](LEGAL.md) describes the upstream project.
+
+## Getting started with the upstream release
+
+1. Install *Fallout: New Vegas*. The expansions are optional.
+2. Download an [official upstream release](https://github.com/LootJunkieAzza/NVForever/releases)
    and unpack it **outside** the game folder.
-3. Run `nvforever.exe` (or `./nvforever.sh` on Linux) and point it at your game folder
-   when asked.
+3. Run `nvforever.exe` on Windows or `./nvforever.sh` on Linux. Select your game folder
+   when the launcher asks.
 
-The Windows programs are not code-signed yet, so the first start may bring up SmartScreen's
-**Windows protected your PC** with an unknown publisher. That is about the missing
-signature, not a detection. Download only from the releases page above and, if you want to
-be sure, compare the archive's checksum with `SHA256SUMS.txt` on the same release
-(`Get-FileHash` in PowerShell). If they match, open the prompt's details and choose to run
-the program.
+Windows SmartScreen may warn about an unknown publisher on the first launch of an
+unsigned build. Use `Get-FileHash` in PowerShell to compare the archive's checksum
+with `SHA256SUMS.txt` on the same release page before you run it.
 
-NVForever never writes into the game folder. Its settings, saves and logs live in
-`Documents\My Games\NVForever`. To keep them elsewhere (another drive, or out of a
-OneDrive-synced Documents), use **Home folder → Change…** on the launcher's Game folder
-page: it copies your settings, load order, saves and mods to the new folder (or starts
-empty there) and leaves the old folder as it was.
+NVForever keeps your settings, saves and logs outside the game folder. On Windows it
+uses `Documents\My Games\NVForever`. On Linux it uses `~/.local/share/nvforever`.
+To change the location, open the launcher's Game folder page and select **Change…**
+under **Home folder**. You can copy your settings, load order, saves and mods or start
+with an empty folder. The launcher leaves the old folder alone.
 
-Optional: NVIDIA DLSS upscaling on an RTX graphics card (Windows), with files downloaded
-from NVIDIA: see [docs/dlss.md](docs/dlss.md).
-
-Optional: the launcher's look, from its built-in themes to your own colours: see
-[docs/launcher-themes.md](docs/launcher-themes.md).
+See [DLSS setup](docs/dlss.md) for NVIDIA RTX cards on Windows and
+[launcher themes](docs/launcher-themes.md) for colours and built-in themes.
 
 ## Mods
 
-- **Mod Organizer 2:** add `nvforever.exe` to MO2's executables (the drop-down beside
-  **Run**, then **<Edit…>**) and start it from there. It loads the plugins ticked in MO2,
-  in MO2's order, and the game folder MO2 manages. See
-  [docs/mod-organizer-2.md](docs/mod-organizer-2.md). `--mo2` only reads that instance.
-  Started from MO2, NVForever leaves out the launcher's own mods folder.
-- **Without a mod manager:** put the mod in the game's `Data` folder, then turn its plugin
-  on in `Documents\My Games\NVForever\plugins.txt` with a `*` in front of its line. The
-  order of the lines is the load order. NVForever keeps its own list, so the original
-  game's mod list is not changed. A plugin, archive, or loose file in `Data` is still read.
+### Mod Organizer 2
 
-The launcher's Mods page is its own manager. Mod folders live in the launcher
-home's `mods` folder, not in the game folder: `Documents\My Games\NVForever\mods`
-on Windows, `~/.local/share/nvforever/mods` on Linux, or under `NVFOREVER_HOME`
-when it is set.
+Open the menu beside **Run**, choose **Edit…** and add `nvforever.exe` to the list of
+executables. Start it through Mod Organizer 2. NVForever uses the game folder, enabled
+plugins and load order from that instance. It skips the launcher's own mods folder.
+The `--mo2` option reads the instance without changing it.
+See [Mod Organizer 2 setup](docs/mod-organizer-2.md).
 
-- Drop a folder or an archive on the mod list. An installer that needs a choice
-  opens its own window. New plugins from that folder appear in the list.
-- Drag a folder to move it. The bottom checked folder wins when two share a file.
-  **Conflicts** marks a shared file green when this folder's copy is used, and red
-  when a lower folder's copy wins (**Hide conflicts** turns the marks off).
-- Drag plugins the same way. **Apply** writes the plugin list and the folder
-  order the launcher uses. It does not link or copy files into the game folder.
-  The base game and a mod installed in `Data` are still read from there. A file
-  of the same name in the mods folder is the one opened.
+### Manual installation
 
-A profile is a name you type, plus the folder order and the plugin order on the
-page. The name is one folder name, not a path.
+Put the mod in the game's `Data` folder. In `plugins.txt` in your NVForever home folder,
+add a `*` before the plugin name to enable it. The lines set the load order. NVForever
+keeps its own plugin list and still reads archives and loose files in `Data`.
 
-- **Save** updates the open profile. **Add profile**, or Enter in the name, stores
-  the same lists under that name in `profiles` next to the mods folder, and asks
-  before it replaces one that already exists. There is no save-location picker.
-  **Save backup** keeps a dated copy of the mod list and the load order.
-  Lowering how many are kept asks before the oldest backups are deleted.
-  The mods themselves stay. **Load backup** writes that copy into a profile.
-  None of these copy mod files.
-  A profile folder holds:
-  - `modlist.txt` — one mod a line, in Mod Organizer 2's form, so MO2 can read it.
-    `+` is enabled, `-` is disabled, and a separator is `-Name_separator`.
-    Right-click a row for a separator above or below it. Double-click a separator to
-    rename it. The winning mod is first in the file. The page shows that mod last.
-  - `locks.txt` — the locked mods, one a line (MO2's list has no lock mark).
-  - `plugins.txt` — plugins that are enabled, a `*` before the name.
-  - `loadorder.txt` — every plugin on the page, first loaded first.
-  - `note.txt` — the note on the profile.
-  - `archives.txt` — archive names stored with the profile, one a line.
-- **Load** puts that profile's mod list and load order on the page. It does not
-  copy a mod. Profiles are saved only in the launcher's `profiles` folder. A
-  profiles folder dropped on the path line (an older instance's) can be read and
-  loaded, and nothing is written into it.
+### Launcher
 
-**Apply** and **Load** do not write the game `Data` folder. Loose files in the
-launcher's Overwrite folder become a mod from the mod list's right-click menu,
-**Make mod below**. The new mod sits under that row. The game folder is not
-used. Reading another program's instance with `--mo2` stays read-only.
+The launcher's Mods page manages the `mods` directory in your NVForever home folder.
+Set `NVFOREVER_HOME` to use a different home folder.
 
-You can still drop an archive onto the Mods page. **Quick Install** opens.
-OK uses the archive as it is. Manual lists the files, and `<data>` is the
-folder that becomes the mod. Nothing is copied until OK, and it is not copied
-into Data. The install runs in the background with a progress bar and a **Stop**
-button; the rest of the Mods page and Play wait until it ends. After an install, a copy of the archive (or of a single file installed by
-itself, such as a plugin) is kept in the launcher's `downloads` folder (the **Downloads**
-tab). **Saves** is a tab on the right of the Mods page.
+1. Drop a folder or an archive onto the Mods page. If the installer needs you to choose
+   options, it opens a separate window.
+2. For an archive, **Quick Install** opens. Choose **OK** to install it as is, or
+   **Manual** to select the folder that becomes `<data>`. The launcher copies nothing
+   until you choose **OK**. You can stop the installation with **Stop**. The rest of
+   the Mods page and **Play** are unavailable until it finishes.
+3. Drag mod folders into order. The bottom checked folder wins a file conflict.
+   **Conflicts** marks the winning copy in green and the other copies in red.
+   Right-click a row to add a separator. Double-click a separator to rename it.
+4. Enable the plugins you want and drag them into load order. **Apply** saves both
+   lists without copying or linking files into `Data`. If a mod folder and `Data`
+   contain the same file, NVForever uses the copy in the mod folder.
 
-Script extenders (xNVSE, JIP LN, JohnnyGuitar and several smaller ones) are built into the
-engine: their script functions run without the plugin `.dll` files, which NVForever never
-loads. A mod that needs a plugin's engine patches, or a function not built yet, may not work.
+The **Downloads** tab lists the archives and standalone files the launcher keeps in
+`downloads`. The **Saves** tab is on the right of the Mods page. To turn loose files
+in the Overwrite folder into a mod, right-click a row and choose **Make mod below**.
+
+### Profiles
+
+A profile stores the mod folder order and the plugin order. Give it a single folder
+name, not a path.
+
+- **Save** updates the open profile. **Add profile** or Enter saves the current lists
+  under a new name. The launcher asks before replacing an existing profile.
+- **Save backup** keeps a dated copy of the lists. If you lower the backup limit, the
+  launcher asks before it deletes the oldest backups.
+- **Load backup** restores the lists into a profile. **Load** applies a profile without
+  copying mods or changing the game's `Data` folder.
+
+The launcher saves profiles in its `profiles` folder. You can drop an older instance's
+profiles folder onto the path line to load a profile without writing to that folder.
+
+A profile folder contains these files:
+
+- `modlist.txt` lists one mod per line in Mod Organizer 2 format. `+` enables a mod,
+  `-` disables it and `-Name_separator` marks a separator. The winning mod appears
+  first in the file and last on the page.
+- `locks.txt` lists one locked mod per line. Mod Organizer 2 has no lock mark.
+- `plugins.txt` lists enabled plugins with a `*` before each name.
+- `loadorder.txt` lists all plugins in load order.
+- `note.txt` stores the profile note.
+- `archives.txt` lists one archive name per line.
+
+### Script extenders
+
+NVForever implements script functions from xNVSE, JIP LN, JohnnyGuitar and several
+other script extenders. It never loads their `.dll` files. A mod that needs a native
+engine patch or a function NVForever lacks may not work.
 
 ## Building from source
 
-Needs [Rust](https://rustup.rs) and Python 3.11+.
+Install [Rust](https://rustup.rs) and Python 3.11 or later.
 
 On Apple Silicon, use a native Rust toolchain and Xcode Command Line Tools. The command
 below builds the macOS executable; it uses Metal and reads the same `Data` directory as
@@ -117,40 +139,36 @@ cd engine
 cargo run --release --bin nvforever -- --data "<path to Fallout New Vegas>/Data"
 ```
 
-The launcher is a separate program, from the repository root:
+Build the launcher separately. Run this command in the repository root:
 
 ```bash
 cargo build --release --locked -p nvf-launcher
 ```
 
-The program is `target/release/nvforever-launcher` (`nvforever-launcher.exe` on Windows).
+The launcher is in `target/release`. Its name is `nvforever-launcher.exe` on Windows
+and `nvforever-launcher` on Linux and macOS.
 
-Experimental Android source builds: [docs/android.md](docs/android.md) (device qualification pending).
+Android builds are experimental. See the [Android build instructions](docs/android.md).
+The [development guide](docs/development.md) covers tests, options and tools.
 
-More: [docs/development.md](docs/development.md) (build, test, options, tools) ·
-[docs/status.md](docs/status.md) (what's built and what's left) ·
-[open issues](https://github.com/LootJunkieAzza/NVForever/issues) (the work to do).
+## Bug reports
 
-## Community
+If you find a bug in this fork, first try to reproduce it in an unmodified
+upstream release. Only report it [upstream](https://github.com/LootJunkieAzza/NVForever/issues/new/choose)
+if it happens there too. NVForever writes crash reports to `logs` in its home folder.
+Never attach game files.
 
-Chat, questions and playtesting: [Discord](https://discord.gg/ECAY3KHFq).
+## Upstream project
 
-## Bugs
+The NVForever team tracks its work in the [project status](docs/status.md) and
+[open issues](https://github.com/LootJunkieAzza/NVForever/issues). Read the
+[contribution rules](CONTRIBUTING.md) before sending a pull request upstream.
 
-Report bugs and differences from the original with the
-[issue forms](https://github.com/LootJunkieAzza/NVForever/issues/new/choose). Crash
-reports are written to `Documents\My Games\NVForever\logs`. Never attach game files.
-
-## Contributing
-
-Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: the clean-room
-rules there decide what can be merged.
-
-## Support
-
-NVForever is free. If you'd like to support it: [ko-fi.com/lootjunkieazza](https://ko-fi.com/lootjunkieazza).
-Donations buy nothing extra; you still need your own copy of the game.
+You can join the [upstream Discord](https://discord.gg/ECAY3KHFq) for questions and
+playtesting or [support LootJunkieAzza on Ko-fi](https://ko-fi.com/lootjunkieazza).
+NVForever is free. Donations do not buy access to the game or extra functionality.
 
 ## Licence
 
-GPL-3.0-or-later; see [LICENSE](LICENSE) and [LEGAL.md](LEGAL.md#licence).
+NVForever uses the [GNU General Public License](LICENSE), version 3 or later.
+See the [upstream licence notes](LEGAL.md#licence).
