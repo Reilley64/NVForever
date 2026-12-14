@@ -341,6 +341,28 @@ fn pipboy_stats_skips_unnamed_perks() {
 }
 
 #[test]
+fn renamed_skill_keeps_its_bonus_and_live_description_after_sorting() {
+    let player = record(b"NPC_", 7, &[sub(b"EDID", z("Player")), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
+    let skill = record(b"AVIF", model::avif_form(av::GUNS).unwrap(), &[sub(b"EDID", z("AVSmallGuns")), sub(b"FULL", z("Aim")), sub(b"DESC", z("Custom description."))]);
+    let bytes = [tes4(), top(b"NPC_", &player), top(b"AVIF", &skill)].concat();
+    let plugins: &'static [fnv_esm::Plugin] = Box::leak(Box::new([fnv_esm::Plugin::parse(&bytes, "Renamed.esm".into()).unwrap()]));
+    let lo = Box::leak(Box::new(LoadOrder::new(plugins).unwrap()));
+    let schema = Box::leak(Box::new(Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap()));
+    let mut forms = Forms::new(lo, schema);
+    let mut sim = SimState::new(lo, schema, &fnv_world::WorldIndex::default());
+    let mut script = ScriptState::over_plugins(plugins);
+    let g = &mut script.rt.as_mut().unwrap().game;
+    g.extra.entry(P).or_default().av_temporary.extend([(av::AGILITY, 1.0), (av::GUNS, 3.0)]);
+    let snap = snapshot(&mut forms, &mut sim, Some(&mut script));
+    let row = &snap.skills[0];
+    assert_eq!((row.key, row.name.as_str()), (RowKey::Av(av::GUNS), "Aim"));
+    assert_eq!(row.value.as_deref(), Some("20"));
+    assert_eq!(row.mark.as_deref(), Some("(+5)"));
+    assert_eq!(row.description, "Aim 20 (+5), Damage 60% (+2.5%)\nCustom description.");
+    assert!(snap.special[5].description.contains("Aim 20 (+5)"));
+}
+
+#[test]
 fn pipboy_stats_reads_growing_avs_from_av_damage_pool() {
     let mut state = wearing(&[]);
     let g = &mut state.rt.as_mut().unwrap().game;

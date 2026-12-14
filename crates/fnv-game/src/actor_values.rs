@@ -505,6 +505,48 @@ impl<'a> Game<'a> {
         self.derived_skill(r, skill)
     }
 
+    /// Derived values that take a single capped input. The character sheet can
+    /// supply its pending attributes without writing them into the player.
+    pub(crate) fn derived_stat(&self, code: u16, input: impl Fn(u16) -> f64) -> Option<f64> {
+        Some(match code {
+            // [documented: the settings' names, GECK wiki Settings; observed: 65 and 3 in
+            // the masters; hypothesis: base + mult × Agility, as Carry Weight's form.]
+            ACTION_POINTS => setting(self, "fAVDActionPointsBase", 65.0) + setting(self, "fAVDActionPointsMult", 3.0) * input(AGILITY),
+            // [observed in game: 200 at Strength 5, 160 at Strength 1, simulation.md §3.]
+            CARRY_WEIGHT => setting(self, "fAVDCarryWeightsBase", 150.0) + setting(self, "fAVDCarryWeightMult", 10.0) * input(STRENGTH),
+            // [documented: GECK wiki Critical Hit Chance Formula.]
+            CRITICAL_CHANCE => setting(self, "fAVDCritLuckBase", 0.0) + setting(self, "fAVDCritLuckMult", 1.0) * input(LUCK),
+            // [observed: FalloutNV.esm holds `fAVDHealRateEndurance6Bonus` to `…10Bonus`
+            // (5, 5, 5, 10, 10); documented: `fAVDHealRateBase`, GECK wiki
+            // Complete_List_of_GameSettings; hypothesis: tier form `fAVDHealRateBase` +
+            // tier bonus (0 for END 1–5, 6–10+ via `…6Bonus`–`…10Bonus`),
+            // docs/spec-notes/actor-values.md §4.]
+            HEAL_RATE => {
+                let end = input(ENDURANCE).trunc() as i32;
+                let bonus = match end {
+                    6 => setting(self, "fAVDHealRateEndurance6Bonus", 5.0),
+                    7 => setting(self, "fAVDHealRateEndurance7Bonus", 5.0),
+                    8 => setting(self, "fAVDHealRateEndurance8Bonus", 5.0),
+                    9 => setting(self, "fAVDHealRateEndurance9Bonus", 10.0),
+                    10.. => setting(self, "fAVDHealRateEndurance10Bonus", 10.0),
+                    _ => 0.0,
+                };
+                setting(self, "fAVDHealRateBase", 0.0) + bonus
+            }
+            // [documented: GECK wiki Weapon Damage Formula], rounded down [observed:
+            // o43a, 2026-12-13, #4363: Strength 1 to 10 read 0, 1, 1, 2, 2, 3, 3, 4, 4, 5].
+            MELEE_DAMAGE => {
+                (setting(self, "fAVDMeleeDamageStrengthMult", 0.5) * (setting(self, "fAVDMeleeDamageStrengthOffset", 0.0) + input(STRENGTH))).floor()
+            }
+            UNARMED_DAMAGE => setting(self, "fAVDUnarmedDamageBase", 0.5) + setting(self, "fAVDUnarmedDamageMult", 0.05) * input(UNARMED),
+            // [documented: GECK wiki Stats Tab - NPC, both derive from Endurance;
+            // hypothesis: (Endurance − 1) × 5 and × 2, the figures the Pip-Boy shows.]
+            POISON_RESISTANCE => (input(ENDURANCE) - 1.0) * 5.0,
+            RAD_RESISTANCE => (input(ENDURANCE) - 1.0) * 2.0,
+            _ => return None,
+        })
+    }
+
     /// The base value of an actor value: what the actor's record and the formulas give,
     /// before SetActorValue, the modifiers and damage (see the module notes). `Err` for
     /// an attribute of something that has none.
@@ -536,41 +578,10 @@ impl<'a> Game<'a> {
         if SKILLS.contains(&code) {
             return Ok(self.base_skill(r, code));
         }
+        if let Some(value) = self.derived_stat(code, |c| self.formula_input(r, c)) {
+            return Ok(value);
+        }
         Ok(match code {
-            // [documented: the settings' names, GECK wiki Settings; observed: 65 and 3 in
-            // the masters; hypothesis: base + mult × Agility, as Carry Weight's form.]
-            ACTION_POINTS => setting(self, "fAVDActionPointsBase", 65.0) + setting(self, "fAVDActionPointsMult", 3.0) * self.formula_input(r, AGILITY),
-            // [observed in game: 200 at Strength 5, 160 at Strength 1, simulation.md §3.]
-            CARRY_WEIGHT => setting(self, "fAVDCarryWeightsBase", 150.0) + setting(self, "fAVDCarryWeightMult", 10.0) * self.formula_input(r, STRENGTH),
-            // [documented: GECK wiki Critical Hit Chance Formula.]
-            CRITICAL_CHANCE => setting(self, "fAVDCritLuckBase", 0.0) + setting(self, "fAVDCritLuckMult", 1.0) * self.formula_input(r, LUCK),
-            // [observed: FalloutNV.esm holds `fAVDHealRateEndurance6Bonus` to `…10Bonus`
-            // (5, 5, 5, 10, 10); documented: `fAVDHealRateBase`, GECK wiki
-            // Complete_List_of_GameSettings; hypothesis: tier form `fAVDHealRateBase` +
-            // tier bonus (0 for END 1–5, 6–10+ via `…6Bonus`–`…10Bonus`),
-            // docs/spec-notes/actor-values.md §4.]
-            HEAL_RATE => {
-                let end = self.formula_input(r, ENDURANCE).trunc() as i32;
-                let bonus = match end {
-                    6 => setting(self, "fAVDHealRateEndurance6Bonus", 5.0),
-                    7 => setting(self, "fAVDHealRateEndurance7Bonus", 5.0),
-                    8 => setting(self, "fAVDHealRateEndurance8Bonus", 5.0),
-                    9 => setting(self, "fAVDHealRateEndurance9Bonus", 10.0),
-                    10.. => setting(self, "fAVDHealRateEndurance10Bonus", 10.0),
-                    _ => 0.0,
-                };
-                setting(self, "fAVDHealRateBase", 0.0) + bonus
-            }
-            // [documented: GECK wiki Weapon Damage Formula], rounded down [observed:
-            // o43a, 2026-12-13, #4363: Strength 1 to 10 read 0, 1, 1, 2, 2, 3, 3, 4, 4, 5].
-            MELEE_DAMAGE => {
-                (setting(self, "fAVDMeleeDamageStrengthMult", 0.5) * (setting(self, "fAVDMeleeDamageStrengthOffset", 0.0) + self.formula_input(r, STRENGTH))).floor()
-            }
-            UNARMED_DAMAGE => setting(self, "fAVDUnarmedDamageBase", 0.5) + setting(self, "fAVDUnarmedDamageMult", 0.05) * self.formula_input(r, UNARMED),
-            // [documented: GECK wiki Stats Tab - NPC, both derive from Endurance;
-            // hypothesis: (Endurance − 1) × 5 and × 2, the figures the Pip-Boy shows.]
-            POISON_RESISTANCE => (self.formula_input(r, ENDURANCE) - 1.0) * 5.0,
-            RAD_RESISTANCE => (self.formula_input(r, ENDURANCE) - 1.0) * 2.0,
             // [documented: xEdit ACBS fields; GECK wiki Stats Tab pages, "Speed Mult %"
             // and a creature's Fatigue. Hypothesis: an NPC's Fatigue is the field too.]
             SPEED_MULTIPLIER => self.stats_def(r).map_or(100.0, |d| d.speed_mult as f64),

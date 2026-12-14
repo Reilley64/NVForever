@@ -385,12 +385,17 @@ impl ListMenu {
                     .into_iter()
                     .map(|s| RowView { text: chargen::skill_name(g, s), value: Some(now.value(g, s).to_string()), marked: now.tagged.contains(&s), dim: false, plus: false, minus: false })
                     .collect();
-                let info = now.skills.get(self.selected).and_then(|&s| g.data.actor_value_info(s));
+                let selected = now.skills.get(self.selected).copied();
+                let info = selected.and_then(|s| g.data.actor_value_info(s));
+                let description = selected.map(|s| {
+                    let preview = now.value(g, s);
+                    chargen::skill_description(g, s, preview, info.map_or("", |i| &i.description))
+                }).unwrap_or_default();
                 (
                     tag_title(now.tagged.len(), now.count),
                     rows,
                     info.and_then(|i| i.icon.clone()),
-                    info.map(|i| i.description.clone()).unwrap_or_default(),
+                    description,
                     tag_counter(now.remaining()),
                 )
             }
@@ -435,13 +440,14 @@ impl ListMenu {
                         minus: now.can_lower(i),
                     })
                     .collect();
-                let info = SPECIALS.clone().nth(self.selected).and_then(|c| g.data.actor_value_info(c));
+                let selected = SPECIALS.clone().nth(self.selected);
+                let info = selected.and_then(|c| g.data.actor_value_info(c));
                 let points = now.total - start.values.iter().sum::<i32>();
                 (
                     special_title(points - now.remaining(), points),
                     rows,
                     info.and_then(|i| i.icon.clone()),
-                    info.map(|i| i.description.clone()).unwrap_or_default(),
+                    selected.map(|c| now.attribute_description(g, c, info.map_or("", |i| &i.description))).unwrap_or_default(),
                     special_counter(now.remaining()),
                 )
             }
@@ -665,8 +671,7 @@ pub fn info_lines_shown() -> usize {
     ((INFO_BOX_H - INFO_TEXT_TOP - BODY_H) / LINE_PITCH).floor() as usize + 1
 }
 
-/// The info rectangle; how many lines its text reaches past the box (the trait menu's
-/// scrolls, the tag-skill menu's does not).
+/// The info rectangle; how many lines its text reaches past the box.
 fn info(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &ListView, s: &Shape) -> usize {
     let bright = amber(255.0);
     let [x, y, w] = s.info;
@@ -680,11 +685,21 @@ fn info(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &ListView, s: &Shape) -> u
             c.line(p, x, y, 560.0, THICK, bright);
             c.line(p, x, y + 300.0 - THICK, 560.0, THICK, bright);
         }
-        c.wrapped(p, &v.info, x + 20.0, y + 20.0, 540.0, bright);
+        // Leave the original prose reachable even when the new figures wrap.
+        let most = c.kit.body.font.lines(&v.info, Some(540.0)).len().saturating_sub(info_lines_shown());
+        let node = Node { overflow: Overflow::clip(), ..at(x, y + 20.0, 560.0, INFO_BOX_H) };
+        p.spawn(node).with_children(|t| {
+            c.wrapped(t, &v.info, 20.0, -(v.text_scroll.min(most) as f32) * LINE_PITCH, 540.0, bright);
+        });
+        if most > 0 {
+            p.spawn((Button, ListButton::Text, at(x, y + 20.0, 560.0, INFO_BOX_H)));
+            c.image(p, "arrow_up.dds", at(x, y + 20.0, BAR_ARROW, BAR_ARROW), bright, (Button, ListButton::TextUp));
+            c.image(p, "arrow_down.dds", at(x, y + 270.0, BAR_ARROW, BAR_ARROW), bright, (Button, ListButton::TextDown));
+        }
         if !v.counter.is_empty() {
             c.text(p, Which::Body, &v.counter, x + 20.0, y + 300.0 - THICK + 20.0, Align::Left, bright);
         }
-        0
+        most
     } else {
         // [documented] Lines 3 short of the width at the top and at 335, each with a line
         // fading down from its right end; the text 20 down, wrapping short of the scroll
@@ -814,6 +829,34 @@ mod tests {
         assert_eq!(m.text_scroll, 0);
         // Seven lines in the 275-high box, 35 apart.
         assert_eq!(info_lines_shown(), 7);
+    }
+
+    #[test]
+    fn live_descriptions_follow_tag_and_attribute_edits_and_reset() {
+        use fnv_game::actor_values::MEDICINE;
+        let mut script = crate::script::ScriptState::over_plugins_with(&[], |data| {
+            data.actors.insert(FormId::PLAYER_BASE, fnv_game::data::ActorDef { sig: *b"NPC_", attributes: Some([5; 7]), ..default() });
+        });
+        let g = &mut script.rt.as_mut().unwrap().game;
+        let mut tags = ListMenu::open(menus::TAG_SKILLS, g);
+        tags.select(tags.tag_row(MEDICINE).unwrap());
+        let before = tags.view(g).info;
+        assert!(before.contains("Medicine potency 130%"), "{before}");
+        assert!(tags.toggle());
+        assert!(tags.view(g).info.contains("Medicine potency 160%"));
+        assert!(!g.player.tag_skills.contains(&MEDICINE));
+        tags.reset();
+        assert_eq!(tags.view(g).info, before);
+
+        for code in [menus::TAG_SKILLS, menus::LOVE_TESTER] {
+            g.ui.special = Some(SpecialMenu::Add(1));
+            let mut page = ListMenu::open(code, g);
+            assert!(page.view(g).info.contains("Carry Weight 200"));
+            assert!(page.adjust(0, true));
+            assert!(page.view(g).info.contains("Carry Weight 210"));
+            page.reset();
+            assert!(page.view(g).info.contains("Carry Weight 200"));
+        }
     }
 
     #[test]

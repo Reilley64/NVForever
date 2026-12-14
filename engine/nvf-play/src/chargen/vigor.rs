@@ -91,7 +91,7 @@ impl Plugin for VigorPlugin {
                 Update,
                 (warm, open_close, input).chain().in_set(PlaySet::Scripts).before(crate::script::run_scripts).run_if(resource_exists::<GameData>),
             )
-            .add_systems(Update, draw.in_set(PlaySet::Ui).run_if(resource_exists::<GameData>))
+            .add_systems(Update, (draw, draw_info).in_set(PlaySet::Ui).run_if(resource_exists::<GameData>))
             .add_systems(Last, report);
     }
 }
@@ -559,6 +559,50 @@ fn screen_rect(e: Entity, camera: &Camera, cam_t: &GlobalTransform, shapes: &Que
         rect = Some(rect.map_or(Rect::from_corners(p, p), |r| r.union_point(p)));
     }
     rect
+}
+
+/// The machine's posters are textures, not AVIF text. Put the same live figures
+/// above them, following the lever's target on both a stat page and the review.
+#[allow(clippy::too_many_arguments)]
+fn draw_info(
+    mut commands: Commands,
+    menu: Res<VigorMenu>,
+    mut menus: ResMut<super::ChargenMenus>,
+    mut script: ResMut<ScriptState>,
+    mut sim: ResMut<SimState>,
+    data: Res<GameData>,
+    mut images: ResMut<Assets<Image>>,
+    formats: Option<Res<bevy::image::CompressedImageFormatSupport>>,
+    mut last: Local<Option<(String, Entity)>>,
+) {
+    use super::draw::{Kit, BODY_BASE, LINE_PITCH};
+    use crate::interface::{amber, bc_supported, set_line, u, units_at, TOP_MENU_Z};
+
+    let text = menu.progress().and_then(|v| {
+        let code = fnv_game::chargen::special_code(v.target(None)?);
+        super::with_game(&mut script, &mut sim, |g| v.sheet.attribute_description(g, code, ""))
+    });
+    if last.as_ref().map(|(s, _)| s) == text.as_ref() {
+        return;
+    }
+    if let Some((_, entity)) = last.take() {
+        commands.entity(entity).despawn();
+    }
+    let Some(text) = text else { return };
+    let face = &menus.kit.get_or_make(|| Kit::load(Some(&data), &mut images, bc_supported(formats.as_deref()))).body;
+    // Size against the 3D board, whose vertical field of view is fixed.
+    let _units = units_at(1.0);
+    let lines = face.font.lines(&text, Some(1120.0));
+    let height = LINE_PITCH * lines.len() as f32 + 12.0;
+    let node = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: u(height), justify_content: JustifyContent::Center, ..default() };
+    let root = commands.spawn((node, GlobalZIndex(TOP_MENU_Z), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.8)))).with_children(|root| {
+        root.spawn(Node { width: u(1120.0), height: u(height), ..default() }).with_children(|p| {
+            for (i, line) in lines.iter().enumerate() {
+                set_line(p, face, line, (1120.0 - line.width) / 2.0, 6.0 + BODY_BASE + LINE_PITCH * i as f32, amber(255.0));
+            }
+        });
+    }).id();
+    *last = Some((text, root));
 }
 
 #[allow(clippy::too_many_arguments)]

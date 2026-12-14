@@ -16,6 +16,9 @@ use fnv_sim::FormId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+mod info;
+pub use info::{current_skill, skill_description};
+
 /// The S.P.E.C.I.A.L. points a new character has in all: seven attributes at 5 and 5 to
 /// spend [observed: the owner's screenshot of the Vigor Tester, all seven at 5 with "05
 /// POINTS REMAINING"; the owner: "all start with default of 5 with an additional 5"].
