@@ -776,6 +776,7 @@ pub const SECTIONS: &[Section] = &[
             "tweak-move-during-vats-camera",
             "tweak-no-chem-wore-off",
             "tweak-no-explosion-blur",
+            "tweak-no-depth-of-field",
             "tweak-no-interior-fog",
             "tweak-scale-explosion-shake",
             "tweak-explosion-shake",
