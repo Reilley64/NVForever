@@ -243,6 +243,73 @@ fn perk_requirements_show_only_missing_values_and_respect_alternatives() {
 }
 
 #[test]
+fn allocating_and_undoing_skills_recomputes_new_perks_on_an_old_save() {
+    use fnv_game::actor_values::GUNS;
+    use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
+    use fnv_game::levelup::{PerkLight, PerkSheet, SkillSheet};
+    use fnv_script::vm::ArgValue;
+    let f = fixture();
+    let mut g = game(&f);
+    let id = FormId(COWBOY);
+    let before = SkillSheet::of_player(&mut g, 8);
+    let start = before.start[before.skills.iter().position(|&c| c == GUNS).unwrap()];
+    let mut skill = SkillSheet::new(vec![GUNS], vec![start], vec![2], 1);
+    let mut d = g.data.perks[&id].clone();
+    d.conditions = Some(vec![Condition {
+        function: 495, params: vec![ArgValue::Enum(GUNS)], cmp: Cmp::Ge,
+        rhs: Operand::Value(f64::from(start + 2)), or: false, run_on: RunOn::Subject,
+    }]);
+    g.lu3.perk_edits.insert(id, d);
+    assert!(!PerkSheet::of_player(&mut g, 8).can_take(id));
+    assert!(skill.raise(0));
+    let sheet = PerkSheet::after_skills(&mut g, 8, &skill);
+    assert_eq!(sheet.lights[sheet.perks.iter().position(|&x| x == id).unwrap()], PerkLight::New);
+    skill.undo(&mut g);
+    assert!(!PerkSheet::of_player(&mut g, 8).can_take(id));
+    assert!(g.player.last_perk_choices.is_none());
+}
+
+#[test]
+fn perk_lighting_and_tagging_are_independent_of_taking_a_rank() {
+    use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
+    use fnv_game::levelup::{PerkLight, PerkSheet};
+    use fnv_script::vm::ArgValue;
+    let f = fixture();
+    let mut g = game(&f);
+    let id = FormId(TOUGHNESS);
+    let mut perk = g.data.perks[&id].clone();
+    perk.min_level = 8;
+    perk.conditions = Some(vec![Condition {
+        function: 495, params: vec![ArgValue::Enum(5)], cmp: Cmp::Ge, rhs: Operand::Value(7.0), or: false, run_on: RunOn::Subject,
+    }]);
+    g.lu3.perk_edits.insert(id, perk.clone());
+    let light = |p: &PerkSheet| p.lights[p.perks.iter().position(|&x| x == id).unwrap()];
+    let first = PerkSheet::of_player(&mut g, 6);
+    assert_eq!(light(&first), PerkLight::Locked);
+    first.remember(&mut g, 6);
+    let partial = PerkSheet::of_player(&mut g, 8);
+    assert_eq!(light(&partial), PerkLight::MissingStats);
+    assert!(!partial.can_take(id));
+    partial.toggle_tag(&mut g, id);
+    assert!(g.player.tagged_perks.contains(&id));
+    assert!(!g.player.perks.contains_key(&id));
+    partial.remember(&mut g, 8);
+    perk.conditions = None;
+    g.lu3.perk_edits.insert(id, perk);
+    let mut eligible = PerkSheet::of_player(&mut g, 10);
+    assert_eq!(light(&eligible), PerkLight::New);
+    assert_eq!(light(&PerkSheet::of_player(&mut g, 10)), PerkLight::New, "a preview consumes nothing");
+    assert!(eligible.toggle(id));
+    eligible.remember(&mut g, 10);
+    eligible.apply(&mut g);
+    let ranked = PerkSheet::of_player(&mut g, 12);
+    assert_eq!(light(&ranked), PerkLight::Available);
+    ranked.toggle_tag(&mut g, id);
+    assert!(!g.player.tagged_perks.contains(&id));
+    assert_eq!(g.player.perks[&id], 1);
+}
+
+#[test]
 fn perk_weapon_text_uses_live_lists_not_inventory_or_the_target() {
     let mut f = fixture();
     f.data.full_names.insert(FormId(REVOLVER), "Sidearm".into());

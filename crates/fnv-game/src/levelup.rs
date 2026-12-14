@@ -182,6 +182,14 @@ impl SkillSheet {
         sheet
     }
 
+    /// Permanent value and actual gain. A tagged point at the cap can add less
+    /// than its multiplier, and a reallocated point can give a negative gain.
+    pub fn allocation(&self, i: usize) -> String {
+        let value = self.value(i);
+        let gain = value - self.start[i];
+        if gain == 0 { value.to_string() } else { format!("{value} ({gain:+})") }
+    }
+
     pub fn remaining(&self) -> i32 {
         self.points - self.spent.iter().sum::<i32>()
     }
@@ -296,6 +304,15 @@ pub fn title(level: i32) -> String {
 
 // ---- the perks page ----------------------------------------------------------------------
 
+/// Presentation only. The picker still checks `available` before taking a perk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerkLight {
+    New,
+    Available,
+    MissingStats,
+    Locked,
+}
+
 /// The perks page: every perk of which the player has a rank to come, those that can be
 /// taken now first, and the ones taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,6 +320,7 @@ pub struct PerkSheet {
     pub perks: Vec<FormId>,
     /// Whether each can be taken now (the others are drawn faint and refused).
     pub available: Vec<bool>,
+    pub lights: Vec<PerkLight>,
     pub chosen: BTreeSet<FormId>,
     pub count: usize,
 }
@@ -334,23 +352,71 @@ impl PerkSheet {
                     })
             })
             .collect();
-        let mut rows: Vec<(bool, u8, String, FormId)> = offered
+        let interval = setting(g, "iLevelsPerPerk", DEFAULT_LEVELS_PER_PERK as f64) as i32;
+        let prior_level = g.player.last_perk_choices.as_ref().map_or(level - interval.max(1), |(l, _)| *l);
+        let mut rows: Vec<_> = offered
             .into_iter()
             .map(|id| {
                 let p = g.perk_def(id).expect("offered perk exists");
                 let (min, name) = (p.min_level, p.name.to_lowercase());
-                (min as i32 <= level && chargen::requirements_met(g, id), min, name, id)
+                let (met, missing_stats) = if i32::from(min) <= level { requirements(g, id) } else { (false, false) };
+                let newly_reached = i32::from(min) > prior_level;
+                let light = if met {
+                    let new = g.player.last_perk_choices.as_ref().map_or(newly_reached, |(_, old)| !old.contains(&id));
+                    if new { PerkLight::New } else { PerkLight::Available }
+                } else if newly_reached && missing_stats {
+                    PerkLight::MissingStats
+                } else {
+                    PerkLight::Locked
+                };
+                (met, min, name, id, light)
             })
             .collect();
         rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
         // The player's tweak can let more than one be taken [design: docs/design/tweaks.md].
-        PerkSheet { perks: rows.iter().map(|r| r.3).collect(), available: rows.iter().map(|r| r.0).collect(), chosen: BTreeSet::new(), count: g.tweaks.perks_per_level.max(1) }
+        PerkSheet { perks: rows.iter().map(|r| r.3).collect(), available: rows.iter().map(|r| r.0).collect(), lights: rows.iter().map(|r| r.4).collect(), chosen: BTreeSet::new(), count: g.tweaks.perks_per_level.max(1) }
     }
 
     /// A sheet of perks that can all be taken (tests).
     pub fn new(perks: Vec<FormId>) -> PerkSheet {
         let available = vec![true; perks.len()];
-        PerkSheet { perks, available, chosen: BTreeSet::new(), count: PERKS_PER_LEVEL }
+        PerkSheet { lights: vec![PerkLight::Available; perks.len()], perks, available, chosen: BTreeSet::new(), count: PERKS_PER_LEVEL }
+    }
+
+    /// For an older save there is no previous choice to compare with. Capture
+    /// only the stat checks before this level's allocation; don't rerun scripts.
+    pub fn after_skills(g: &mut Game, level: i32, skills: &SkillSheet) -> Self {
+        let mut missing = BTreeSet::new();
+        if g.player.last_perk_choices.is_none() && !skills.gains().is_empty() {
+            for &id in g.data.perks.keys() {
+                let Some(p) = g.perk_def(id) else { continue };
+                if p.playable && !p.hidden && !p.is_trait && i32::from(p.min_level) <= level
+                    && p.conditions.as_deref().is_some_and(|cs| !cs.is_empty() && cs.iter().all(player_stat))
+                    && !chargen::requirements_met(g, id)
+                {
+                    missing.insert(id);
+                }
+            }
+        }
+        skills.apply(g);
+        let mut sheet = Self::of_player(g, level);
+        for (&id, light) in sheet.perks.iter().zip(&mut sheet.lights) {
+            if *light == PerkLight::Available && missing.contains(&id) {
+                *light = PerkLight::New;
+            }
+        }
+        sheet
+    }
+
+    pub fn remember(&self, g: &mut Game, level: i32) {
+        let eligible = self.perks.iter().zip(&self.available).filter_map(|(&id, &ok)| ok.then_some(id)).collect();
+        g.player.last_perk_choices = Some((level, eligible));
+    }
+
+    pub fn toggle_tag(&self, g: &mut Game, id: FormId) {
+        if self.perks.contains(&id) && !g.player.tagged_perks.remove(&id) {
+            g.player.tagged_perks.insert(id);
+        }
     }
 
     pub fn can_take(&self, p: FormId) -> bool {
@@ -389,6 +455,26 @@ impl PerkSheet {
     }
 }
 
+fn player_stat(c: &crate::cond::Condition) -> bool {
+    matches!(c.function, 14 | 495) && matches!(c.run_on, crate::cond::RunOn::Subject)
+}
+
+/// Evaluate the same conditions once for both admission and lighting. A failed
+/// stat test doesn't count if a different alternative in its OR group passed.
+fn requirements(g: &mut Game, id: FormId) -> (bool, bool) {
+    let Some(cs) = g.perk_def(id).and_then(|p| p.conditions.clone()) else { return (true, false) };
+    let results = g.eval_conditions(&cs, Some(FormId::PLAYER_REF), None, "trait requirement");
+    let mut start = 0;
+    for group in results.split_inclusive(|r| !r.or) {
+        let end = start + group.len();
+        if !group.iter().any(|r| r.passed) && cs[start..end].iter().any(player_stat) {
+            return (false, true);
+        }
+        start = end;
+    }
+    (crate::cond::combine_results(&results), false)
+}
+
 /// The perks page's counter [observed: "CHOOSE 1 PERK", nothing once it is taken;
 /// hypothesis: "CHOOSE 2 PERKS"].
 pub fn perk_counter(left: usize) -> String {
@@ -407,6 +493,19 @@ pub fn perk_row(name: &str, has: u8) -> String {
     } else {
         format!("{name} ({})", u16::from(has) + 1)
     }
+}
+
+/// Shared preview of the next rank in the picker and the read-only browser.
+pub fn perk_preview(g: &mut Game, id: FormId, level: i32) -> String {
+    let requirements = chargen::perk_requirements(g, id, level);
+    let Some(d) = g.perk_def(id) else { return String::new() };
+    let mut info = perk_info(&requirements, d.ranks.max(1), &d.description);
+    let rank = g.player.perks.get(&id).copied().unwrap_or(0).saturating_add(1);
+    info.push_str(&g.perk_weapon_section(id, rank));
+    if g.tweaks.perk_plugin_names {
+        info.push_str(&format!("\n\n({})", g.data.form_plugins(id).join(", ")));
+    }
+    info
 }
 
 /// The text beside a perk [observed: "Req: Level 2, INT 4", "Ranks: 3" (Swift Learner's
@@ -456,6 +555,21 @@ mod tests {
 
     /// A row capped by the Cap Skills by S.P.E.C.I.A.L. tweak stops there; Done lights
     /// once every row is at its own cap.
+    #[test]
+    fn allocation_counts_actual_gains_not_tagged_overflow() {
+        let mut s = SkillSheet::new(vec![32], vec![97], vec![2], 2);
+        assert_eq!(s.allocation(0), "97");
+        s.raise(0);
+        assert_eq!(s.allocation(0), "99 (+2)");
+        s.raise(0);
+        assert_eq!(s.allocation(0), "100 (+3)");
+        s.reset();
+        assert_eq!(s.allocation(0), "97");
+        s.earlier[0] = 2;
+        s.lower(0);
+        assert_eq!(s.allocation(0), "95 (-2)");
+    }
+
     #[test]
     fn a_capped_row_stops_at_its_cap() {
         let mut s = SkillSheet::new(vec![32, 40], vec![17, 17], vec![1, 1], 12);

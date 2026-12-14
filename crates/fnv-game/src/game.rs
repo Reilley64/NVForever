@@ -1263,6 +1263,13 @@ pub struct PlayerState {
     /// [observed: w6d6_13_perk_mod_ep34_set_add_mul_order].
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub perk_order: Vec<FormId>,
+    /// Reminders in the perk picker and browser, not owned perks.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
+    pub tagged_perks: BTreeSet<FormId>,
+    /// Level and eligible perks at the last confirmed perk choice. Viewing or
+    /// backing out of a preview must not consume the next menu's highlights.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_perk_choices: Option<(i32, BTreeSet<FormId>)>,
     /// Perks given to the player's teammates (AddPerk with forTeammates).
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
     pub teammate_perks: BTreeSet<FormId>,

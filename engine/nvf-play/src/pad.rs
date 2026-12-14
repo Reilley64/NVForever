@@ -1310,7 +1310,7 @@ pub fn accept_hint(game: &str, at: MenuAt, wasd: bool) -> String {
 /// the WASD-as-arrow-keys tweak, [`menu_buttons_with`].
 pub fn menu_buttons(at: MenuAt) -> &'static [(GamepadButton, KeyCode)] {
     use fnv_game::game::menus;
-    use GamepadButton::{DPadLeft, DPadRight, East, LeftTrigger, LeftTrigger2, North, RightTrigger, RightTrigger2, South, West};
+    use GamepadButton::{DPadLeft, DPadRight, East, LeftTrigger, LeftTrigger2, North, RightThumb, RightTrigger, RightTrigger2, South, West};
     // A help box over a minigame: its own buttons rest, so A (Enter) and B (Esc) close
     // the box as its keys do (blackjack's A is otherwise its F) [design, #1662].
     if at.tab == HELP_PAGE {
@@ -1340,8 +1340,9 @@ pub fn menu_buttons(at: MenuAt) -> &'static [(GamepadButton, KeyCode)] {
         // General/Reputation switch X on the General tab.
         // [design] CND's existing West -> KeyX mapping cycles the chosen limb.
         // The status tab's RAD view: RadAway A, Rad-X X.
-        menus::STATS if at.tab == STATS_RAD => &[(South, KeyA), (West, KeyX), (LeftTrigger2, F3), (RightTrigger2, F2)],
-        menus::STATS if at.tab == 0 => &[(South, KeyS), (North, KeyE), (West, KeyX), (LeftTrigger2, F3), (RightTrigger2, F2)],
+        menus::STATS if at.tab == STATS_RAD => &[(RightThumb, KeyP), (South, KeyA), (West, KeyX), (LeftTrigger2, F3), (RightTrigger2, F2)],
+        menus::STATS if at.tab == 0 => &[(RightThumb, KeyP), (South, KeyS), (North, KeyE), (West, KeyX), (LeftTrigger2, F3), (RightTrigger2, F2)],
+        menus::STATS if at.tab == 3 => &[(RightThumb, KeyT), (LeftTrigger2, F3), (RightTrigger2, F2)],
         menus::STATS if at.tab == 4 => &[(West, KeyR), (LeftTrigger2, F3), (RightTrigger2, F2)],
         menus::STATS => &[(LeftTrigger2, F3), (RightTrigger2, F2)],
         // map_menu.xml: the Challenges toggle Y (R on the Notes tab); each page's X button
@@ -1353,7 +1354,8 @@ pub fn menu_buttons(at: MenuAt) -> &'static [(GamepadButton, KeyCode)] {
         // repair_services_menu.xml: Repair All X.
         fnv_game::repair::REPAIR_SERVICES_MENU => &[(West, KeyA)],
         // levelup_menu.xml, trait_menu.xml: Reset Y, Continue X, Back B.
-        menus::LEVEL_UP | menus::TRAITS => &[(North, KeyR), (West, KeyA), (East, KeyE)],
+        menus::LEVEL_UP => &[(RightThumb, KeyT), (North, KeyR), (West, KeyA), (East, KeyE)],
+        menus::TRAITS => &[(North, KeyR), (West, KeyA), (East, KeyE)],
         // char_gen_menu.xml (the tag skills): Reset Y, Done X.
         menus::TAG_SKILLS => &[(North, KeyR), (West, KeyA)],
         // lockpick_menu.xml: Force Lock X.
@@ -2036,6 +2038,9 @@ mod tests {
         assert!(menu_buttons(at(menus::INVENTORY, 0)).iter().all(|(b, _)| *b != West));
         assert!(menu_buttons(at(crate::script::MENU_CONTAINER, 0)).contains(&(West, KeyCode::KeyR)));
         assert!(menu_buttons(at(menus::BARTER, 0)).contains(&(West, KeyCode::KeyA)));
+        assert_eq!(menu_key_at(GamepadButton::RightThumb, at(menus::STATS, 0)), Some(KeyCode::KeyP));
+        assert_eq!(menu_key_at(GamepadButton::RightThumb, at(menus::STATS, 3)), Some(KeyCode::KeyT));
+        assert_eq!(menu_key_at(GamepadButton::RightThumb, at_menu(menus::LEVEL_UP)), Some(KeyCode::KeyT));
         assert!(menu_buttons(at(menus::STATS, 4)).contains(&(West, KeyCode::KeyR)));
         // The triggers step the Pip-Boy's pages, round from DATA to STATS.
         for (code, lt, rt) in [(menus::STATS, KeyCode::F3, KeyCode::F2), (menus::INVENTORY, KeyCode::F1, KeyCode::F3), (menus::MAP, KeyCode::F2, KeyCode::F1)] {
