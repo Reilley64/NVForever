@@ -442,6 +442,8 @@ pub struct Input<'w, 's> {
 pub struct StateMemory {
     forms: Option<read::Forms>,
     last: Option<Snapshot>,
+    /// Reuse the selected perk's section while scrolling. Rebuild on reopening the tab.
+    weapons: Option<(FormId, u8, String)>,
     wheel: f32,
     aid: Option<Vec<(f32, AidStep)>>,
     logged: String,
@@ -493,6 +495,7 @@ pub fn prepare(
     if !pip.shown() || pip.page != Page::Stats {
         input.wheel.clear();
         mem.page = None;
+        mem.weapons = None;
         prepared.snap = None;
         prepared.new = false;
         return;
@@ -654,6 +657,20 @@ pub fn prepare(
                 v.select(t, s);
             }
         });
+    }
+    if tab != 3 {
+        mem.weapons = None;
+    } else if let Some(row) = snap.perks.get_mut(view.selected[tab]) {
+        if let (model::RowKey::Perk(id), Some(rt)) = (row.key, src.script.as_mut().and_then(|s| s.bypass_change_detection().rt.as_mut())) {
+            let rank = rt.game.player.perks[&id];
+            if !matches!(&mem.weapons, Some((p, r, _)) if (*p, *r) == (id, rank)) {
+                let section = crate::script::with_world(rt, src.sim.bypass_change_detection(), |rt| rt.game.perk_weapon_section(id, rank));
+                mem.weapons = Some((id, rank, section));
+            }
+            if let Some((_, _, section)) = &mem.weapons {
+                row.description.push_str(section);
+            }
+        }
     }
     if new || view.is_changed() || mem.last.as_ref() != Some(&snap) {
         log_page(&view, &snap, tab, new, &mut mem);

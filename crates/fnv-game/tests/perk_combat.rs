@@ -243,6 +243,51 @@ fn perk_requirements_show_only_missing_values_and_respect_alternatives() {
 }
 
 #[test]
+fn perk_weapon_text_uses_live_lists_not_inventory_or_the_target() {
+    let mut f = fixture();
+    f.data.full_names.insert(FormId(REVOLVER), "Sidearm".into());
+    f.data.full_names.insert(FormId(RIFLE), "carbine".into());
+    let mut g = game(&f);
+    let section = "\n\nAffected weapons\nSidearm";
+    assert_eq!(g.perk_weapon_section(FormId(COWBOY), 1), section);
+    assert_eq!(g.perk_weapon_section(FormId(DECK), 1), section);
+    assert_eq!(g.perk_weapon_section(FormId(KILLER), 1), "");
+    assert_eq!(g.perk_weapon_section(FormId(BLOODY), 1), "");
+    g.form_lists.insert(FormId(REVOLVERS), vec![FormId(RIFLE), FormId(REVOLVER)]);
+    assert_eq!(g.perk_weapon_section(FormId(COWBOY), 1), "\n\nAffected weapons\ncarbine, Sidearm");
+}
+
+#[test]
+fn perk_weapon_text_uses_the_highest_rank_per_point_and_the_owners_weapon() {
+    use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
+    use fnv_game::data::PerkEffect;
+    use fnv_script::vm::ArgValue;
+    let mut f = fixture();
+    f.data.full_names.insert(FormId(REVOLVER), "Sidearm".into());
+    f.data.full_names.insert(FormId(RIFLE), "Carbine".into());
+    f.data.weapon_anim_types.insert(FormId(RIFLE), 5);
+    f.data.weapon_skills.insert(FormId(RIFLE), 41);
+    let perk = FormId(COWBOY);
+    let d = f.data.perks.get_mut(&perk).unwrap();
+    d.ranks = 2;
+    let mut next = d.entries[0].clone();
+    next.rank = 1;
+    let PerkEffect::EntryPoint(ep) = &mut next.effect else { unreachable!() };
+    let check = |function, rhs, or| Condition {
+        function, params: vec![ArgValue::Enum(41)], cmp: Cmp::Eq, rhs: Operand::Value(rhs), or, run_on: RunOn::Subject,
+    };
+    ep.conditions = Some(vec![
+        (0, check(108, 6.0, true)), (0, check(108, 5.0, false)),
+        (0, check(46, 1.0, false)), // unrelated situational condition
+        (1, check(109, 1.0, false)),
+    ]);
+    d.entries.push(next);
+    let g = game(&f);
+    assert_eq!(g.perk_weapon_section(perk, 1), "\n\nAffected weapons\nSidearm");
+    assert_eq!(g.perk_weapon_section(perk, 2), "\n\nAffected weapons\nCarbine");
+}
+
+#[test]
 fn weapon_damage_by_the_weapon_and_the_target_tabs() {
     let f = fixture();
     let mut g = game(&f);
