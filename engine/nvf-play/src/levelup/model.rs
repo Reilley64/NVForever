@@ -32,6 +32,7 @@ pub struct TextReach {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Reset,
+    Tag,
     Continue,
     Back,
     ScrollUp,
@@ -86,9 +87,8 @@ pub struct RowView {
     pub plus: bool,
     /// A perk taken: the small square.
     pub marked: bool,
-    /// A perk that cannot be taken now: drawn faint [documented: the perk row's
-    /// `_TextAlpha`; observed: about half as bright on the owner's screenshots].
-    pub dim: bool,
+    pub light: rules::PerkLight,
+    pub tagged: bool,
 }
 
 /// What the menu shows, read from its state and the game.
@@ -242,36 +242,40 @@ impl LevelUp {
                         minus: false,
                         plus: false,
                         marked: p.chosen.contains(id),
-                        dim: !p.available[i],
+                        light: p.lights[i],
+                        tagged: g.player.tagged_perks.contains(id),
                     })
                     .collect();
                 let id = p.perks.get(self.selected).copied();
-                let requirements = id.map(|id| chargen::perk_requirements(g, id, self.level)).unwrap_or_default();
-                let d = id.and_then(|id| g.perk_def(id));
-                let mut info = String::new();
-                if let (Some(id), Some(d)) = (id, d) {
-                    info = rules::perk_info(&requirements, d.ranks.max(1), &d.description);
-                    let rank = g.player.perks.get(&id).copied().unwrap_or(0).saturating_add(1);
-                    info.push_str(&g.perk_weapon_section(id, rank));
-                    if g.tweaks.perk_plugin_names {
-                        info.push_str(&format!("\n\n({})", g.data.form_plugins(id).join(", ")));
-                    }
-                }
-                (rows, d.and_then(|d| d.icon.clone()), info, rules::perk_counter(p.left()))
+                let info = id.map(|id| rules::perk_preview(g, id, self.level)).unwrap_or_default();
+                let icon = id.and_then(|id| g.perk_def(id)?.icon.clone());
+                (rows, icon, info, rules::perk_counter(p.left()))
             }
             _ => {
                 let rows = (0..skills.skills.len())
                     .map(|i| RowView {
                         text: chargen::skill_name(g, skills.skills[i]),
-                        value: Some(skills.value(i).to_string()),
+                        value: Some(skills.allocation(i)),
                         minus: skills.can_lower(i),
                         plus: skills.can_raise(i),
                         marked: false,
-                        dim: false,
+                        light: rules::PerkLight::Available,
+                        tagged: false,
                     })
                     .collect();
-                let a = skills.skills.get(self.selected).and_then(|&s| g.data.actor_value_info(s));
-                (rows, a.and_then(|a| a.icon.clone()), a.map(|a| a.description.clone()).unwrap_or_default(), rules::skill_counter(skills.remaining()))
+                let mut icon = None;
+                let mut info = String::new();
+                if let Some(&code) = skills.skills.get(self.selected) {
+                    let a = g.data.actor_value_info(code);
+                    icon = a.and_then(|a| a.icon.clone());
+                    let description = a.map(|a| a.description.clone()).unwrap_or_default();
+                    let i = self.selected;
+                    info = chargen::skill_description(g, code, skills.value(i), &description);
+                    if skills.spent[i] != 0 && skills.per_point[i] != 1 {
+                        info = format!("Points spent: {}   Skill change: {:+}\n{info}", skills.spent[i], skills.value(i) - skills.start[i]);
+                    }
+                }
+                (rows, icon, info, rules::skill_counter(skills.remaining()))
             }
         };
         let last = self.page == Page::Perks || !(self.perk_due || self.preview_perks);

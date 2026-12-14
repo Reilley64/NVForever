@@ -208,8 +208,12 @@ fn list(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &View) {
                 match v.page {
                     Page::Skills => {
                         c.text(row, Which::Body, &r.text, SKILL_TEXT_X, TEXT_Y, Align::Left, bright);
+                        let mut minus = MINUS_X;
                         if let Some(val) = &r.value {
-                            c.text(row, Which::Body, val, VALUE_X, TEXT_Y, Align::Centre, bright);
+                            let half = c.width(Which::Body, val) / 2.0;
+                            let x = VALUE_X.min(PLUS_X - half);
+                            minus = minus.min(x - half - ARROW);
+                            c.text(row, Which::Body, val, x, TEXT_Y, Align::Centre, bright);
                         }
                         // The chosen row's "+" is drawn lit [observed: the owner's
                         // screenshots, the chosen row's "+" filled, the others hollow]; an
@@ -217,9 +221,9 @@ fn list(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &View) {
                         if r.minus {
                             let lit = v.hover == Some(Part::Minus(i));
                             if sharp {
-                                sharp_arrow(row, c, (lit, false), MINUS_X, Part::Minus(i));
+                                sharp_arrow(row, c, (lit, false), minus, Part::Minus(i));
                             } else {
-                                arrow(row, c, MINUS_PIC[usize::from(lit)], MINUS_X, "-", Part::Minus(i));
+                                arrow(row, c, MINUS_PIC[usize::from(lit)], minus, "-", Part::Minus(i));
                             }
                         }
                         if r.plus {
@@ -232,7 +236,19 @@ fn list(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &View) {
                         }
                     }
                     Page::Perks => {
-                        let color = if r.dim { amber(DIM_ROW) } else { bright };
+                        use fnv_game::levelup::PerkLight;
+                        let color = match r.light {
+                            PerkLight::Locked => amber(DIM_ROW),
+                            PerkLight::MissingStats => amber((255.0 + DIM_ROW) * 0.5),
+                            PerkLight::New | PerkLight::Available => bright,
+                        };
+                        // A narrow bar stays visible even inside the selection box.
+                        if r.light == PerkLight::New {
+                            c.line(row, 5.0, 7.0, 5.0, ROW_H - 14.0, bright);
+                        }
+                        if r.tagged {
+                            c.text(row, Which::Body, "*", row_w - 12.0, TEXT_Y, Align::Right, bright);
+                        }
                         if r.marked {
                             if sharp {
                                 // Sharp: the picture's square in vector (`crate::vector_menu::marker`).
@@ -328,6 +344,11 @@ fn buttons(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &View) {
     let mut list = vec![(Part::Reset, "Reset", h(KeyCode::KeyR), true), (Part::Continue, v.next, h(KeyCode::KeyA), v.next_on)];
     if v.back {
         list.push((Part::Back, "Back", h(KeyCode::KeyE), true));
+    }
+    if v.page == Page::Perks {
+        if let Some(row) = v.rows.get(v.selected) {
+            list.push((Part::Tag, if row.tagged { "Untag" } else { "Tag" }, h(KeyCode::KeyT), true));
+        }
     }
     for (k, (part, label, hint, on)) in list.into_iter().enumerate() {
         let color = amber(255.0).with_alpha(if on { 1.0 } else { DIM });

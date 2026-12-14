@@ -92,7 +92,7 @@ pub fn report_progress_fixture(step: usize) -> LevelUpMenu {
         m.skills.spent[1] = 1;
     }
     if step >= 3 {
-        m.to_perks(rules::PerkSheet { perks: (1..=20).map(fnv_sim::FormId).collect(), available: vec![true; 20], chosen: Default::default(), count: 1 });
+        m.to_perks(rules::PerkSheet::new((1..=20).map(fnv_sim::FormId).collect()));
     }
     if step >= 4 {
         m.scroll_by(1);
@@ -124,6 +124,7 @@ enum Op {
     Enter,
     /// A click on a row: on the perks page it takes the perk.
     Click(usize),
+    Tag,
     Reset,
     Continue,
     Back,
@@ -277,7 +278,8 @@ fn input(
     keys: crate::pad::ActionButtons<KeyCode>,
     (mut typed, switching): (MessageReader<KeyboardInput>, Option<Res<crate::pad::SwitchingInput>>),
     mut wheel: MessageReader<MouseWheel>,
-    rows: Query<(&PointerState, &Row), Changed<PointerState>>,
+    rows: Query<(Ref<PointerState>, &Row)>,
+    mouse: crate::pad::ActionButtons<MouseButton>,
     parts: Query<(&PointerState, &Part), Changed<PointerState>>,
     console: Res<crate::console::Console>,
     script: Option<ResMut<ScriptState>>,
@@ -331,8 +333,16 @@ fn input(
         for op in levelup_wheel_ops(wheel, wheel_sets, on_skills, hovered_part) {
             ops.push((op, "wheel"));
         }
+        let mut tag = keys.just_pressed(KeyT);
         for (i, r) in &rows {
-            match i {
+            if *i == PointerState::Hovered && mouse.just_pressed(MouseButton::Right) {
+                ops.push((Op::Select(r.0), "pointer"));
+                tag = true;
+            }
+            if !i.is_changed() {
+                continue;
+            }
+            match *i {
                 PointerState::Hovered => ops.push((Op::Select(r.0), "pointer")),
                 PointerState::Pressed => {
                     ops.push((Op::Select(r.0), "pointer"));
@@ -340,6 +350,9 @@ fn input(
                 }
                 PointerState::None => {}
             }
+        }
+        if tag && !on_skills {
+            ops.push((Op::Tag, "perk tag"));
         }
         for (i, p) in &parts {
             hover = Some((*p, *i != PointerState::None));
@@ -349,6 +362,7 @@ fn input(
                     Part::TextUp => Op::ScrollText(-1),
                     Part::TextDown => Op::ScrollText(1),
                     Part::Reset => Op::Reset,
+                    Part::Tag => Op::Tag,
                     Part::Continue => Op::Continue,
                     Part::Back => Op::Back,
                     Part::ScrollUp => Op::Scroll(-1),
@@ -365,7 +379,7 @@ fn input(
     if let (Some((p, over)), Some(m)) = (hover, st.open.as_mut()) {
         let next = if over { Some(p) } else if m.hover == Some(p) { None } else { m.hover };
         if next != m.hover {
-            if next.is_some_and(|p| matches!(p, Part::Reset | Part::Continue | Part::Back)) {
+            if next.is_some_and(|p| matches!(p, Part::Reset | Part::Continue | Part::Back | Part::Tag)) {
                 sounds.write(UiSound { menu: UiMenu::LevelUp, event: UiEvent::Focus });
             }
             m.hover = next;
@@ -479,6 +493,13 @@ fn apply(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, op:
                 info!("levelup: {name} {}", if !ok { "refused" } else if taken { "chosen" } else { "given back" });
             }
         }
+        Op::Tag => {
+            let sheet = m.perks.as_ref()?;
+            let &id = sheet.perks.get(m.selected)?;
+            with_game(script, sim, |g| sheet.toggle_tag(g, id))?;
+            st.dirty = true;
+            event = Some(UiEvent::Picked);
+        }
         Op::Reset => {
             m.reset();
             info!("levelup: reset");
@@ -531,8 +552,7 @@ fn press(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, how
         // The player's tweak: a preview takes no perk [design: docs/design/tweaks.md].
         let preview = !m.perk_due;
         let perks = with_game(script, sim, |g| {
-            skills.apply(g);
-            let mut p = rules::PerkSheet::of_player(g, level);
+            let mut p = rules::PerkSheet::after_skills(g, level, &skills);
             if preview {
                 p.count = 0;
             }
@@ -546,12 +566,16 @@ fn press(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, how
     }
     let (page, skills, perks, level) = (m.page, m.skills.clone(), m.perks.clone(), m.level);
     let perk_names = with_game(script, sim, |g| perks.iter().flat_map(|p| &p.chosen).filter_map(|p| g.data.perks.get(p)).map(|p| p.name.clone()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    let remember = m.perk_due && !m.perks_only;
     let done = chargen::finish(script, sim, menus::LEVEL_UP, how, |g| {
         // The skills were written on the way to the perks page.
         if page == Page::Skills {
             skills.apply(g);
         }
         if let Some(p) = &perks {
+            if remember {
+                p.remember(g, level);
+            }
             p.apply(g);
         }
     });
