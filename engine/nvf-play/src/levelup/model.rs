@@ -251,6 +251,8 @@ impl LevelUp {
                 let mut info = String::new();
                 if let (Some(id), Some(d)) = (id, d) {
                     info = rules::perk_info(&requirements, d.ranks.max(1), &d.description);
+                    let rank = g.player.perks.get(&id).copied().unwrap_or(0).saturating_add(1);
+                    info.push_str(&g.perk_weapon_section(id, rank));
                     if g.tweaks.perk_plugin_names {
                         info.push_str(&format!("\n\n({})", g.data.form_plugins(id).join(", ")));
                     }

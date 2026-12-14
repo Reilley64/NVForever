@@ -32,6 +32,8 @@ use crate::game::Game;
 use fnv_sim::FormId;
 use std::collections::BTreeMap;
 
+mod weapons;
+
 /// "Adjust Limb Damage" [documented: GECK wiki Entry Point, the name; observed: the
 /// two perks of FalloutNV.esm with code 6 are the trait Small Frame, "your limbs are
 /// more easily crippled", Multiply 1.25, and the challenge perk Tough Guy, "breaking
