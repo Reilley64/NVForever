@@ -95,6 +95,11 @@ pub struct TweakSettings {
     pub no_reputation_messages: bool,
     /// `bDisableExplosionInFaceIMOD`: a nearby explosion does not blur the screen.
     pub no_explosion_blur: bool,
+    /// No depth of field: neither the image-space modifiers' nor the engine's own (in a
+    /// conversation, VATS, down the sights) blur the picture by depth, nor is the world behind
+    /// the Pip-Boy blurred; photo mode's lens blur is its own [design: the owner's request 2026-12-14; the original's `bDoDepthOfField`
+    /// in `[Imagespace]` is not read].
+    pub no_depth_of_field: bool,
     /// `bRemoveSneakLabel`: no [HIDDEN] / [DETECTED] label while sneaking.
     pub no_sneak_label: bool,
     /// `bVatsExitKey`: a right click ends a kill camera.
@@ -860,6 +865,7 @@ impl Default for TweakSettings {
             no_loading_tips: false,
             no_reputation_messages: false,
             no_explosion_blur: false,
+            no_depth_of_field: false,
             no_sneak_label: false,
             kill_cam_exit_key: false,
             numbered_terminal_keys: false,
@@ -1395,6 +1401,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "no-combat-music", "No Battle Music", "Fights do not switch the music to battle tracks. (Stewie's Tweaks bDisableCombatMusic)", no_combat_music);
         switch!(app, "no-loading-tips", "No Loading Tips", "Loading screens show their picture without the tip. (Stewie's Tweaks bDisableLoadingScreenTips)", no_loading_tips);
         switch!(app, "no-explosion-blur", "No Explosion Blur", "A blast close by does not blur the screen. (Stewie's Tweaks bDisableExplosionInFaceIMOD)", no_explosion_blur);
+        switch!(app, "no-depth-of-field", "No Depth of Field", "Nothing blurs the picture by depth: not in a conversation, VATS, down the sights, behind the Pip-Boy or an effect. Photo mode's own blur stays.", no_depth_of_field);
         switch!(app, "no-chem-wore-off", "No Chem Wore-Off Effect", "A chem wearing off plays no screen effect. (Stewie's Tweaks bRemoveChemWarnOffIMOD)", game.no_chem_wore_off_effect);
         // ---- VATS ----
         switch!(app, "kill-cam-exit-key", "Skip Kill Camera", "A right click ends a kill camera at once. (Stewie's Tweaks bVatsExitKey)", kill_cam_exit_key);

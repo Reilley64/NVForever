@@ -755,11 +755,12 @@ pub(crate) fn update_grade(
     new_game: Option<Res<nvf_play::script::NewGame>>,
     wait: Option<Res<nvf_play::wait::WaitMenu>>,
     sleep: Option<Res<nvf_play::wait::SleepFade>>,
-    (pip, projections, death, vats): (
+    (pip, projections, death, vats, tweaks): (
         Option<Res<nvf_play::pipboy::PipBoy>>,
         Query<(&Projection, &GlobalTransform), With<nvf_play::PlayerCamera>>,
         Option<Res<crate::death_cam::DeathCam>>,
         Option<Res<nvf_play::vats_mode::VatsMode>>,
+        Option<Res<nvf_play::tweaks::TweakSettings>>,
     ),
     (sim, aim, wheel, talk, creator, photo, tone_presets, codemod_vfx): (
         Option<Res<nvf_play::sim::SimState>>,
@@ -835,6 +836,10 @@ pub(crate) fn update_grade(
             (dof, focus, source) = (d, f, name.to_string());
         }
     }
+    // The player's No Depth of Field tweak: none of it [design: docs/design/tweaks.md].
+    if tweaks.as_ref().is_some_and(|t| t.no_depth_of_field) {
+        (dof, focus, source) = (Dof::default(), -1.0, "the No Depth of Field tweak".to_string());
+    }
     // Photo mode's own depth of field, while its Blur is up, wins over every other: its
     // lens blur (`crate::bokeh`), in place of the Gaussian one.
     let photo_dof = photo.as_deref().and_then(|p| p.depth_of_field());
@@ -857,8 +862,10 @@ pub(crate) fn update_grade(
     }
     // The live Pip-Boy (the glance) keeps the world sharp [design, #5023].
     let pipboy = pip.filter(|p| p.on_arm() && !p.live).map_or(0.0, |p| crate::player_body::pipboy_ease(p.clip_time));
+    // The player's No Depth of Field tweak leaves the world behind the Pip-Boy sharp too.
+    let no_dof = tweaks.as_ref().is_some_and(|t| t.no_depth_of_field);
     let (pip_blur, sharp) = match near {
-        Some(n) if pipboy > 0.0 => (PIPBOY_BLUR * pipboy, n / PIPBOY_SHARP),
+        Some(n) if pipboy > 0.0 && !no_dof => (PIPBOY_BLUR * pipboy, n / PIPBOY_SHARP),
         _ => (0.0, 0.0),
     };
     let preset_vals = tone_presets.as_deref().map_or_else(crate::tone_presets::SceneVisualValues::default, |t| t.effective_values(in_studio));
