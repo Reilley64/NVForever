@@ -165,6 +165,13 @@ fn check(app: &mut App, weapon: FormId, scoped: bool) {
     let combat = world.resource::<Combat>();
     assert_eq!(combat.player_weapon(), Some(weapon));
     assert_eq!(combat.player_weapon_scoped(Some(game)), scoped);
+    // A B42 config alone must not put a floating lens on the unmodified model.
+    let mut b42 = crate::b42_scope::B42Scope::default();
+    b42.on = true;
+    let lens = crate::b42_scope::GunOptics::parse("1|0|0|0|0|5|0|reticle|lens.nif").unwrap();
+    b42.guns.insert(weapon, lens);
+    assert_eq!(combat.b42_mount(&b42, weapon, combat.mods, Some(game)).is_some(), scoped);
+    assert!(combat.b42_mount(&b42, weapon, combat.mods ^ 1, Some(game)).is_none());
     let scope = world.resource::<Scope>();
     assert_eq!(scope.on, scoped);
     assert_eq!(scope.model.as_deref(), scoped.then_some(MODEL));

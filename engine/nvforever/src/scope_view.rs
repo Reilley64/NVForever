@@ -235,6 +235,7 @@ impl Plugin for ScopeViewPlugin {
             bevy::asset::embedded_asset!(app, "scope_composite.wesl");
         }
         app.init_resource::<ScopeCompositeTargets>()
+            .init_resource::<crate::b42_lens::B42Picture>()
             .add_plugins(ExtractResourcePlugin::<ScopeCompositeTargets>::default())
             .add_systems(
                 Update,
@@ -854,6 +855,7 @@ fn show(
     window: Query<&Window, With<PrimaryWindow>>,
     (mounts, main_cam): (Query<(Entity, &LensMount)>, Query<Entity, With<PlayerCamera>>),
     mut check: ResMut<PictureCheck>,
+    (b42, mut b42_picture): (Option<Res<nvf_play::b42_scope::B42Scope>>, ResMut<crate::b42_lens::B42Picture>),
     mut drawn: Local<Drawn>,
 ) {
     let size = window.single().map(|w| UVec2::new(w.physical_width().max(1), w.physical_height().max(1))).unwrap_or(UVec2::new(1280, 720));
@@ -862,6 +864,31 @@ fn show(
     apply_keep(&mut commands, &mut drawn, &mut composite, &mut check, want.as_deref(), lens, size);
     let Some(path) = want else { return };
     if drawn.model.is_some() {
+        return;
+    }
+    // A B42-style scope: only the lens camera; its lens is the weapon's B42 mesh
+    // (`b42_lens`), the reticle the config's texture, so the MOD3 picture is not read.
+    if scope.b42 {
+        let Ok(cam) = main_cam.single() else { return };
+        let px = b42.as_deref().map_or(nvf_play::b42_scope::Settings::default().resolution, |b| b.settings.resolution);
+        let (lens_cam, image) = spawn_lens_camera(&mut commands, &mut models.images, cam, px);
+        // Clear Scope: the picture stops at its edge when it slides; the mesh repeats it
+        // (`PRJ` wraps) [design: after Nexus mod 95022].
+        if b42.as_deref().is_some_and(|b| b.clear) {
+            if let Some(mut img) = models.images.get_mut(&image) {
+                img.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
+                    address_mode_u: bevy::image::ImageAddressMode::ClampToEdge,
+                    address_mode_v: bevy::image::ImageAddressMode::ClampToEdge,
+                    ..bevy::image::ImageSamplerDescriptor::linear()
+                });
+            }
+        }
+        b42_picture.0 = Some(image);
+        drawn.entities = vec![lens_cam];
+        info!("scope view: B42 lens camera, {px}² (the weapon's B42 lens shows it)");
+        drawn.model = Some(path);
+        drawn.lens = true;
+        *composite = ScopeCompositeTargets::default();
         return;
     }
     let Some(model) = models.model(&path) else {
@@ -960,30 +987,7 @@ fn draw_lens(commands: &mut Commands, model: &nvf_assets::model::PreparedModel, 
             ))
             .id(),
     );
-    // The zoomed world: the main camera's view without the arms and body and the scope's
-    // own layer; the impact decals too (they need a depth prepass, which it has). Its own
-    // grade holds only what belongs in the lens (a night-vision scope's modifier).
-    let world_image = target_image(&mut models.images, LENS_WORLD_PX, true);
-    let lens_cam = commands
-        .spawn((
-            Name::new("Scope lens camera"),
-            LensCamera,
-            Camera3d::default(),
-            Camera { order: -4, ..default() },
-            RenderTarget::Image(ImageRenderTarget::from(world_image.clone())),
-            bevy::camera::Hdr,
-            Tonemapping::Linear,
-            Msaa::Sample4,
-            Projection::Perspective(PerspectiveProjection { fov: 0.1, near: 5.0, far: crate::sky::OUTDOOR_FAR, aspect_ratio: 1.0, ..default() }),
-            crate::sky::initial_fog(),
-            bevy::core_pipeline::prepass::DepthPrepass,
-            // On the current seamless doors place's slot (place_layers.rs).
-            (RenderLayers::from_layers(&[0, crate::reflection::WATER_LAYER, crate::decals::DECAL_LAYER, crate::volumetric_clouds::FLAT_CLOUD_LAYER]), crate::place_layers::SlotAware),
-            (crate::imagespace::ImageSpaceGrade::default(), crate::imagespace::LensGrade),
-            Transform::IDENTITY,
-        ))
-        .id();
-    commands.entity(cam).add_child(lens_cam);
+    let (lens_cam, world_image) = spawn_lens_camera(commands, &mut models.images, cam, LENS_WORLD_PX);
     entities.push(lens_cam);
     let disc = models.meshes.add(Circle::new(radius));
     let arms = RenderLayers::layer(crate::sky::ARMS_LAYER);
@@ -1005,6 +1009,36 @@ fn draw_lens(commands: &mut Commands, model: &nvf_assets::model::PreparedModel, 
     entities
 }
 
+/// The lens camera of a 3D scope (or a B42-style one): the zoomed world rendered into a
+/// square HDR image of `px` pixels, under the player's camera (turned by the sway and given
+/// its angle by [`lens_camera`]). The main camera's view without the arms and body and the
+/// scope's own layer; the impact decals too (they need a depth prepass, which it has). Its
+/// own grade holds only what belongs in the lens (a night-vision scope's modifier).
+fn spawn_lens_camera(commands: &mut Commands, images: &mut Assets<Image>, cam: Entity, px: u32) -> (Entity, Handle<Image>) {
+    let world_image = target_image(images, px, true);
+    let lens_cam = commands
+        .spawn((
+            Name::new("Scope lens camera"),
+            LensCamera,
+            Camera3d::default(),
+            Camera { order: -4, ..default() },
+            RenderTarget::Image(ImageRenderTarget::from(world_image.clone())),
+            bevy::camera::Hdr,
+            Tonemapping::Linear,
+            Msaa::Sample4,
+            Projection::Perspective(PerspectiveProjection { fov: 0.1, near: 5.0, far: crate::sky::OUTDOOR_FAR, aspect_ratio: 1.0, ..default() }),
+            crate::sky::initial_fog(),
+            bevy::core_pipeline::prepass::DepthPrepass,
+            // On the current seamless doors place's slot (place_layers.rs).
+            (RenderLayers::from_layers(&[0, crate::reflection::WATER_LAYER, crate::decals::DECAL_LAYER, crate::volumetric_clouds::FLAT_CLOUD_LAYER]), crate::place_layers::SlotAware),
+            (crate::imagespace::ImageSpaceGrade::default(), crate::imagespace::LensGrade),
+            Transform::IDENTITY,
+        ))
+        .id();
+    commands.entity(cam).add_child(lens_cam);
+    (lens_cam, world_image)
+}
+
 /// Keep the 3D scope's camera on the main view's fog and far plane, and its angle such
 /// that the lens magnifies as the full zoom does: the lens's angular radius on screen
 /// (tan a) over the zoom's magnification tan(base/2) / tan(sight/2).
@@ -1015,19 +1049,34 @@ fn lens_camera(
     main: Query<(&GlobalTransform, &Projection, &DistanceFog), (With<PlayerCamera>, Without<LensCamera>)>,
     mut lens: Query<(&mut Projection, &mut DistanceFog, &mut Transform), With<LensCamera>>,
     mounts: Query<(&GlobalTransform, &LensMount)>,
+    (scope, b42): (Res<Scope>, Option<Res<nvf_play::b42_scope::B42Scope>>),
     mut told: Local<Option<i32>>,
 ) {
     let Ok((mut proj, mut fog, mut turn)) = lens.single_mut() else {
         *told = None;
         return;
     };
-    let (Ok((cam, main_proj, main_fog)), Some((mount, m)), Some(z)) = (main.single(), mounts.iter().next(), zoom) else { return };
-    let (Some(base), Some(sight), Projection::Perspective(mp)) = (z.base(), z.sight, main_proj) else { return };
-    let centre = mount.translation();
-    let edge = mount.transform_point(Vec3::X * m.radius);
-    let tan_a = (edge - centre).length() / (centre - cam.translation()).length().max(1e-3);
-    let magnification = (base / 2.0).tan() / (sight / 2.0).tan().max(1e-4);
-    let fov = 2.0 * (tan_a / magnification.max(1e-3)).atan();
+    let (Ok((cam, main_proj, main_fog)), Some(z)) = (main.single(), zoom) else { return };
+    let (Some(base), Projection::Perspective(mp)) = (z.base(), main_proj) else { return };
+    // A B42-style scope's camera angle is the mod's [observed: ln_B42Optics.txt `B42O8`]:
+    // the world's field of view as the setting's degrees across 4:3.
+    let b42 = b42.as_deref().filter(|b| scope.b42 && b.showing()).and_then(|b| {
+        let g = b.current()?;
+        let world = (2.0 * ((base / 2.0).tan() * 4.0 / 3.0).atan()).to_degrees();
+        let distance = g.eye_distance(b.drawn.fov) - b.drawn.isc;
+        Some((nvf_play::b42_scope::lens_fov(world, g, b.drawn.fov, distance, b.sight()), world, b.sight(), distance))
+    });
+    let (fov, line) = match b42 {
+        Some((deg, world, sight, distance)) => (deg.to_radians().clamp(0.002, 2.5), format!("B42 lens, sight {sight:.1}°, world {world:.0}°, eye {distance:.1} units back")),
+        None => {
+            let (Some((mount, m)), Some(sight)) = (mounts.iter().next(), z.sight) else { return };
+            let centre = mount.translation();
+            let edge = mount.transform_point(Vec3::X * m.radius);
+            let tan_a = (edge - centre).length() / (centre - cam.translation()).length().max(1e-3);
+            let magnification = (base / 2.0).tan() / (sight / 2.0).tan().max(1e-4);
+            (2.0 * (tan_a / magnification.max(1e-3)).atan(), format!("the lens {:.1}° across on screen, magnification {magnification:.2}", 2.0 * tan_a.atan().to_degrees()))
+        }
+    };
     if let Projection::Perspective(p) = &mut *proj {
         if (p.fov - fov).abs() > 1e-5 || p.far != mp.far {
             p.fov = fov;
@@ -1053,7 +1102,7 @@ fn lens_camera(
     let deg = (fov.to_degrees() * 10.0).round() as i32;
     if told.is_none_or(|t| (t - deg).abs() > 5) {
         *told = Some(deg);
-        info!("scope lens camera: FOV {:.1}°, the lens {:.1}° across on screen, magnification {magnification:.2}", fov.to_degrees(), 2.0 * tan_a.atan().to_degrees());
+        info!("scope lens camera: FOV {:.1}°, {line}", fov.to_degrees());
     }
 }
 
@@ -1164,7 +1213,7 @@ fn sway(
     mut player: ResMut<Player>,
     mut lens_sway: ResMut<nvf_play::aim_zoom::LensSway>,
     mut st: Local<SwayState>,
-    tweaks: Option<Res<nvf_play::tweaks::TweakSettings>>,
+    (tweaks, b42): (Option<Res<nvf_play::tweaks::TweakSettings>>, Option<Res<nvf_play::b42_scope::B42Scope>>),
 ) {
     let want = if scope.on {
         if st.wobble.is_none() {
@@ -1185,6 +1234,9 @@ fn sway(
         // The player's Hold Breath tweak steadies it (docs/design/tweaks.md).
         let held = nvf_play::tweaks::BREATH_HELD.load(std::sync::atomic::Ordering::Relaxed);
         let radius = if held { radius * tweaks.as_ref().map_or(1.0, |t| t.breath_sway) } else { radius };
+        // A B42-style scope comes up steady; its sway returns once it has settled
+        // (`nvf_play::b42_scope::B42Scope::sway_share`).
+        let radius = if scope.b42 { radius * b42.as_deref().map_or(1.0, |b| b.sway_share()) } else { radius };
         if !st.told {
             st.told = true;
             info!("scope sway: PSp {spread:.3}, radius {radius:.2}°");

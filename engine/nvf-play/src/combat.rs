@@ -2320,6 +2320,13 @@ impl Combat {
         self.sight_fov_with(game).is_some_and(|(w, _)| self.player_scope(w, game).is_some())
     }
 
+    /// A B42 config describes the scoped variant, not every instance. The drawn model
+    /// can be a frame ahead of equip_sync, even for the same form with different mods.
+    pub fn b42_mount<'a>(&self, optics: &'a crate::b42_scope::B42Scope, weapon: FormId, mods: u8, game: Option<&fnv_game::Game<'_>>) -> Option<&'a crate::b42_scope::GunOptics> {
+        let gun = optics.gun(weapon)?;
+        (self.weapon == Some(weapon) && self.mods == mods && self.player_weapon_scoped(game)).then_some(gun)
+    }
+
     /// The PROJ the weapon in use fires with the ammunition loaded, if it fires one.
     pub fn projectile(&self) -> Option<FormId> {
         self.forms.chain(self.weapon?, self.ammo)?.projectile

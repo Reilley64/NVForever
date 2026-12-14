@@ -189,6 +189,14 @@ pub struct PlaySoundPath {
     pub at: Option<[f32; 3]>,
 }
 
+/// [`PlaySoundPath`] at the listener with its loudness times `gain`: a B42-style scope's
+/// zoom click (`crate::b42_scope::ZOOM_SOUND_GAIN`).
+#[derive(Message, Clone, Debug, PartialEq)]
+pub struct ScaledSoundPath {
+    pub path: String,
+    pub gain: f32,
+}
+
 /// First synthetic FormID for sounds registered on the fly by [`PlaySoundPath`] [design:
 /// `0xFFF1_0000..0xFFF1_1000`, disjoint from plugin indices (`0x00..=0xFD`), `0xFE..`
 /// game/callable/BulletSnap ranges, dynamic refs (`0xFF00_0000..`), and JG9 script
@@ -2000,6 +2008,7 @@ fn play(
         MessageReader<PlaySoundPath>,
     ),
     mut loops: MessageReader<LoopSound>,
+    mut scaled_paths: MessageReader<ScaledSoundPath>,
     looping: Query<(Entity, &Looping)>,
     scripted: Query<(Entity, &ScriptPlayed)>,
     mut script_sounds: ResMut<ScriptSounds>,
@@ -2017,6 +2026,7 @@ fn play(
         actors.clear();
         path_sounds.clear();
         loops.clear();
+        scaled_paths.clear();
         return;
     };
     let sfx = &mut *sfx;
@@ -2106,6 +2116,11 @@ fn play(
     for r in path_sounds.read() {
         if let Some(sound) = sfx.ensure_anim_path_sound(vfs, &r.path) {
             request(&mut out, sfx, vfs, &mut ss.heard, sound, Wanted::Once(r.at));
+        }
+    }
+    for r in scaled_paths.read() {
+        if let Some(sound) = sfx.ensure_anim_path_sound(vfs, &r.path) {
+            request(&mut out, sfx, vfs, &mut ss.heard, sound, Wanted::Scaled(None, r.gain));
         }
     }
     for (id, sound, at) in std::mem::take(&mut ss.plays) {
@@ -2701,6 +2716,7 @@ impl Plugin for SfxPlugin {
             .add_message::<KeyedSound>()
             .add_message::<ActorSound>()
             .add_message::<PlaySoundPath>()
+            .add_message::<ScaledSoundPath>()
             .add_message::<LoopSound>()
             .init_resource::<ScriptSounds>()
             .add_message::<SoundSource>()
@@ -3360,6 +3376,7 @@ mod tests {
             .add_message::<KeyedSound>()
             .add_message::<ActorSound>()
             .add_message::<PlaySoundPath>()
+            .add_message::<ScaledSoundPath>()
             .add_message::<LoopSound>()
             .add_systems(Update, (prepare, play).chain());
         (app, dir)

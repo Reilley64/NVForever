@@ -2149,6 +2149,12 @@ pub struct ControlHold {
     /// The glance is up: its input mode holds every control but walking and the few that
     /// leave the game ([`ControlHold::glance_keeps`]).
     pub glance: bool,
+    /// A B42-style scope is up (`crate::b42_scope`): the hotkeys (the D-pad's on a
+    /// controller), Toggle POV, the Pip-Boy, sprinting, the vanity camera and the weapon
+    /// wheel are held [observed: `ln_B42Optics.txt` `B42OSwch`, `DisableControl 13`/`14`,
+    /// `DisableButton 3`, `ToggleVanityWheel 0`; design: the hotkeys and sprinting, the
+    /// owner's request 2026-12-14].
+    pub scope: bool,
 }
 
 impl ControlHold {
@@ -2157,6 +2163,17 @@ impl ControlHold {
         use Control::*;
         (self.glance_pad && controller && matches!(c, Hotkey1 | AmmoSwap | Hotkey3 | Hotkey4 | ReadyItem | Jump))
             || (self.glance && !Self::glance_keeps(c))
+            || (self.scope && Self::scope_holds(c))
+    }
+
+    /// What a B42-style scope holds ([`ControlHold::scope`]).
+    pub fn scope_holds(c: Control) -> bool {
+        use Control::*;
+        matches!(
+            c,
+            Hotkey1 | AmmoSwap | Hotkey3 | Hotkey4 | Hotkey5 | Hotkey6 | Hotkey7 | Hotkey8 | WeaponWheel | LastWeapon | TogglePov | OrbitCamera | VanityCamera | MenuMode | PipBoyGlance
+                | PipBoyStats | PipBoyItems | PipBoyData | OpenLocalMap | OpenWorldMap | OpenQuests | OpenRadio | Sprint
+        )
     }
 
     /// What the glance's input mode leaves to the game: walking (the mouse is free for the pages), the glance

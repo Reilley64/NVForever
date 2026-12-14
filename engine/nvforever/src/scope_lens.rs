@@ -21,6 +21,20 @@ pub struct Eyepiece {
     pub centre: Vec3,
     /// The disc's radius (a little inside the tube's).
     pub radius: f32,
+    /// How far behind it the eye goes ([`EYE_RELIEF`]; a B42-style scope's own distance,
+    /// set each frame by `player_body` as its first-person field of view narrows).
+    pub relief: f32,
+    /// A B42-style scope's ISCHVComp (`nvf_play::b42_scope::compensate`): an attack's
+    /// clip moving the gun off the eye is lined back by it while aimed.
+    pub b42_hv: Option<f32>,
+}
+
+impl Eyepiece {
+    /// A B42-style scope's eyepiece: the lens of its B42 Optics config [observed: the
+    /// config's `B42Lens` place, in the weapon model's root frame as this table is].
+    pub fn b42(g: &nvf_play::b42_scope::GunOptics, hv_comp: f32) -> Eyepiece {
+        Eyepiece { centre: Vec3::from_array(g.lens), radius: g.lens_radius(), relief: g.eye, b42_hv: Some(hv_comp) }
+    }
 }
 
 /// The entity at a first-person weapon's eyepiece that the 3D scope's lens is drawn
@@ -70,12 +84,12 @@ const TABLE: &[(&str, [f32; 3], f32)] = &[
 /// The eyepiece of the model at game path `path`, if the table has it.
 pub fn eyepiece(path: &str) -> Option<Eyepiece> {
     let name = path.rsplit(['\\', '/']).next()?.to_ascii_lowercase();
-    TABLE.iter().find(|(n, _, _)| *n == name).map(|(_, c, r)| Eyepiece { centre: Vec3::from_array(*c), radius: r * INSIDE })
+    TABLE.iter().find(|(n, _, _)| *n == name).map(|(_, c, r)| Eyepiece { centre: Vec3::from_array(*c), radius: r * INSIDE, relief: EYE_RELIEF, b42_hv: None })
 }
 
 /// The point that goes on the eye: behind the eyepiece along the barrel (+X).
 pub fn eye_point(e: &Eyepiece) -> Vec3 {
-    e.centre - Vec3::X * EYE_RELIEF
+    e.centre - Vec3::X * e.relief
 }
 
 #[cfg(test)]
@@ -97,5 +111,18 @@ mod tests {
         let p = eye_point(&e);
         assert!(p.x < e.centre.x);
         assert_eq!((p.y, p.z), (e.centre.y, e.centre.z));
+        assert_eq!(e.centre.x - p.x, EYE_RELIEF);
+    }
+
+    #[test]
+    fn a_b42_config_gives_the_eyepiece_and_its_own_distance() {
+        let g = nvf_play::b42_scope::GunOptics::parse("1.134|-0.764|10.132|0.0006|0|5|0|weapons\\scope\\varmit_o|B42\\Optics\\LensN.nif").unwrap();
+        let mut e = Eyepiece::b42(&g, 1.0);
+        assert_eq!(e.b42_hv, Some(1.0));
+        assert_eq!(e.centre, Vec3::new(-0.764, 10.132, 0.0006));
+        assert!((e.radius - 1.34 * 0.99 * 1.134).abs() < 1e-5);
+        // At a 25° first-person field of view the eye goes 11 units back.
+        e.relief = g.eye_distance(25.0);
+        assert!((eye_point(&e).x - (-0.764 - 11.0)).abs() < 1e-4);
     }
 }

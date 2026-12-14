@@ -288,3 +288,24 @@ row ("3D scopes (test)", under Debug since #1953) was removed at the owner's req
   inside the scope's rear ring, the house and the yard unzoomed around it, the arms
   holding the gun. Logged: lens camera FOV ~6° for the sniper rifle (Sight FOV 25°,
   magnification 3.46).
+
+## 8. B42-style scopes (local patch, 2026-12-14)
+
+A tweak, **B42-Style Scopes** (`tweak-b42-scopes`), makes a scoped gun with a B42 Optics
+0.21b config (`Config\B42Optics\Guns\<EditorID>.ini`) aim as that mod's script does, with
+the mod read as data and its `ln_B42Optics.txt` / ISControl's `ln_ISControl.txt` withheld
+[design: the owner's request; observed: the script, handler by handler]:
+
+- `nvf_play::b42_scope`: the configs, the aim timer (`t` 2 → −0.15: 8/s, then 1/s below
+  0.05), the first-person field of view narrowing to the Sight FOV over 0.125 s, the fade,
+  the settle (no sway until ≈0.29 s in, back over 0.75 s), the zoom steps (wheel / D-pad
+  up and down, levels of 75/FOV, a 0.25 s impulse and `sc.wav`), the controls held while
+  scoped (`ControlHold::scope`); `aim_zoom` leaves the main view unzoomed.
+- `nvforever/src/b42_lens.rs`: the mod's own lens mesh at the config's place and scale,
+  its discs' alpha and texture transforms driven as `B42O9`–`B42OZ` drive them (the
+  eyebox from the scope's far point on the screen, gain 6), the full-screen vignette.
+- `player_body`: the eye f5·55/F behind the lens, the first-person FOV, ISCHVComp on an
+  attack clip's motion. `scope_view`: the lens camera at the config's RESOLUTION, its FOV
+  `102.27/(W−10)·f0/(F/W)/dist·S`.
+- **B42 Clear Scope** (`tweak-b42-clear-scope`, on): no eyebox blackout with the gun off
+  the eye, the picture clamped at its edge [design: after Nexus mod 95022].
