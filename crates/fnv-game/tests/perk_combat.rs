@@ -222,6 +222,27 @@ fn value(g: &mut Game, point: u8, tabs: &[Option<FormId>], other: Option<FormId>
 }
 
 #[test]
+fn perk_requirements_show_only_missing_values_and_respect_alternatives() {
+    use fnv_game::chargen::perk_requirements;
+    use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
+    use fnv_script::vm::ArgValue;
+    let f = fixture();
+    let mut g = game(&f);
+    let perk = FormId(COWBOY);
+    let mut d = g.data.perks[&perk].clone();
+    d.min_level = 8;
+    let strength = |n, or| Condition {
+        function: 495, params: vec![ArgValue::Enum(5)], cmp: Cmp::Ge, rhs: Operand::Value(n), or, run_on: RunOn::Subject,
+    };
+    d.conditions = Some(vec![strength(7.0, false), strength(8.0, true), strength(4.0, false)]);
+    g.lu3.perk_edits.insert(perk, d);
+    let line = perk_requirements(&mut g, perk, 6);
+    assert!(line.starts_with("Level 6/8, ") && line.contains(" 5/7, "), "{line}");
+    assert!(line.contains(" 8 or ") && line.ends_with(" 4"), "{line}");
+    assert!(perk_requirements(&mut g, perk, 8).starts_with("Level 8, "));
+}
+
+#[test]
 fn weapon_damage_by_the_weapon_and_the_target_tabs() {
     let f = fixture();
     let mut g = game(&f);
