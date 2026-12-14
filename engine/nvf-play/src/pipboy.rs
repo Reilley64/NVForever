@@ -354,6 +354,8 @@ pub struct PipBoy {
     pub frame: Frame,
     /// Each page's tab (0 to 4).
     pub tabs: [usize; 3],
+    /// Status opened the read-only perk list in place of the owned-perks tab.
+    pub perk_browser: bool,
     /// The view before the Pip-Boy came up, given back when it is down.
     saved_pov: Option<Pov>,
     /// The tab of the tab line under the pointer ([`frame::hover_boxes`]).
@@ -490,6 +492,9 @@ impl PipBoy {
     /// Go down: on from `Hit` (from where it got to, if it was still coming up
     /// [design]).
     pub fn lower(&mut self) {
+        if self.perk_browser {
+            self.browse_perks(false);
+        }
         if self.frame == Frame::Screen && self.shown() {
             (self.phase, self.clip_time) = (Phase::Down, 0.0);
             return;
@@ -501,8 +506,20 @@ impl PipBoy {
         }
     }
 
+    pub fn browse_perks(&mut self, open: bool) {
+        self.perk_browser = open;
+        self.tabs[Page::Stats.index()] = if open { 3 } else { 0 };
+    }
+
     /// Show a page, or step a page's tab.
     pub fn apply(&mut self, input: PipBoyInput) {
+        if self.perk_browser {
+            if matches!(input, PipBoyInput::Page(_)) {
+                self.browse_perks(false);
+            } else {
+                self.perk_browser = false;
+            }
+        }
         match input {
             PipBoyInput::Page(p) => self.page = p,
             PipBoyInput::Tab(t) => self.tabs[self.page.index()] = t.min(4),
@@ -1176,7 +1193,7 @@ pub(crate) fn close_keys(
     // Esc goes back from the repair list (`repair`) and the mod menu (`item_mod`), Tab
     // still puts the Pip-Boy away.
     // Tab on the live Pip-Boy makes it the full one (`glance::update`), it does not close it.
-    if (keys.just_pressed(Tab) && !pip.live) || (keys.just_pressed(Escape) && !repair.is_open() && !modding.is_open()) {
+    if (keys.just_pressed(Tab) && !pip.live) || (keys.just_pressed(Escape) && !pip.perk_browser && !repair.is_open() && !modding.is_open()) {
         menu.write(crate::menu::MenuInput(crate::menu::model::Command::Close));
     }
 }

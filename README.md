@@ -24,6 +24,22 @@ the upstream project.
 - Silent Running affects sneak detection. Radio volume and filtered voices follow the
   original Windows game.
 
+### Character menus
+
+The fork implements the menu features from [Wombat's UI Improvements](https://www.nexusmods.com/newvegas/mods/96240)
+without requiring the mod. Attribute and skill descriptions show the stats they change.
+The level-up list shows how much each skill gained, including the multiplier for tagged skills.
+
+In **Stats > Status**, click **Perk Browser**, press P or click the right stick.
+You can preview perks without spending a point. Press B or Esc to return to Status.
+In the browser or the level-up picker, right-click a perk, press T or click the
+right stick to tag it with an asterisk. Repeat to remove the tag.
+
+A bar beside a perk in the picker means it just became available. Perks whose level
+you just reached but whose stats you lack appear brighter than other locked perks.
+A requirement such as `Repair 40/45` shows your value first. For perks that select
+specific weapons, the description lists matching names from your load order.
+
 ## Clean-room policy
 
 The upstream project follows [clean-room rules](CONTRIBUTING.md#clean-room-rules).
