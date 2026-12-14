@@ -233,6 +233,7 @@ pub struct StatsView {
     /// 0 CND, 1 RAD, 2 EFF; on the tiles in Hardcore also 3 H2O, 4 FOD, 5 SLP.
     pub status: usize,
     browser_request: Option<Spot>,
+    browsing: bool,
     pub selected: [usize; 5],
     pub top: [usize; 5],
     /// Steps of 20 the description is scrolled by.
@@ -275,7 +276,7 @@ pub struct StatsView {
 
 impl Default for StatsView {
     fn default() -> StatsView {
-        StatsView { status: 0, browser_request: None, selected: [0; 5], top: [0; 5], desc: 0, reputation: true, hover: None, limb: None, highlight: false, drawn_at: None, cycled: false, keep_limb: false, lens: [0; 5], desc_max: 0, rows_shown: [VISIBLE; 5], scroll_most: [None; 5], status_pages: 3 }
+        StatsView { status: 0, browser_request: None, browsing: false, selected: [0; 5], top: [0; 5], desc: 0, reputation: true, hover: None, limb: None, highlight: false, drawn_at: None, cycled: false, keep_limb: false, lens: [0; 5], desc_max: 0, rows_shown: [VISIBLE; 5], scroll_most: [None; 5], status_pages: 3 }
     }
 }
 
@@ -479,7 +480,6 @@ pub struct StateMemory {
 #[derive(Resource, Debug, Default)]
 pub struct Prepared {
     pub snap: Option<Snapshot>,
-    browsing: bool,
     /// The page opened, or its tab or frame changed, this frame.
     pub new: bool,
 }
@@ -521,9 +521,9 @@ pub fn prepare(
             pip.browse_perks(false);
         }
     }
-    let browser_changed = prepared.browsing != pip.perk_browser;
-    prepared.browsing = pip.perk_browser;
+    let browser_changed = view.browsing != pip.perk_browser;
     if browser_changed {
+        view.browsing = pip.perk_browser;
         mem.weapons = None;
         if let Some(browser) = mem.browser.take() {
             browser.restore(&mut view);
@@ -789,7 +789,7 @@ pub fn draw(
             Card::new(AP.0, AP.1, built_in_label("sStatsAP"), value(snap.ap)),
             Card::new(XP.0, XP.1, built_in_label("sStatsXP"), snap.xp_percent.map_or_else(|| value(snap.xp), |p| format!("{p:.0}%"))),
         ];
-        if prepared.browsing {
+        if v.browsing {
             browser::draw(p, &mut c, v, snap);
             return;
         }
