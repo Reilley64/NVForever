@@ -7,6 +7,7 @@ use crate::script::ScriptState;
 use crate::sim::SimState;
 use fnv_esm::{LoadOrder, Schema};
 use fnv_game::actor_values::{self as av, SKILLS, SPECIALS};
+use fnv_game::chargen::{self, SpecialSheet};
 use fnv_game::functions as gf;
 use fnv_game::game::ActiveEffect;
 use fnv_sim::FormId;
@@ -292,7 +293,7 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
         .filter(|&c| c != av::BIG_GUNS)
         .map(|c| {
             let row = av_row(forms, c);
-            Row { badge: crate::pipboy::items::skill_badge(&row.name).map(str::to_string), ..row }
+            Row { badge: crate::pipboy::items::skill_badge(gf::AV_NAMES[c as usize]).map(str::to_string), ..row }
         })
         .collect();
     s.general = model::MISC_STATS.iter().enumerate().map(|(i, n)| Row { key: RowKey::Stat(i as u8), name: n.to_string(), value: Some("--".into()), ..Row::default() }).collect();
@@ -347,17 +348,23 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
         s.rads = value(g, 54).map_or(0.0, |v| v.0.max(0.0));
         s.hardcore = hardcore;
         s.needs = [fnv_game::aid::DEHYDRATION, fnv_game::aid::HUNGER, fnv_game::aid::SLEEP_DEPRIVATION].map(|code| value(g, code).map_or(0.0, |v| v.0.max(0.0)));
-        for (rows, codes) in [(&mut s.special, SPECIALS.collect::<Vec<_>>()), (&mut skills, SKILLS.filter(|&c| c != av::BIG_GUNS).collect())] {
-            for (row, code) in rows.iter_mut().zip(codes) {
-                if let Some((shown, permanent)) = value(g, code) {
-                    // The player's tweak: past the cap, and the amount in the mark [design: docs/design/tweaks.md].
-                    let detailed = g.tweaks.detailed_stats;
-                    let cap = |v: f64| if detailed { v } else { av::capped(code, v) };
-                    let (shown, permanent) = (cap(shown), cap(permanent));
-                    row.value = Some(model::whole(shown));
-                    row.mark = model::modified_mark(shown, permanent).map(|m| if detailed { format!("({:+})", (shown.round() - permanent.round()) as i64) } else { m.to_string() });
-                }
-            }
+        let sheet = SpecialSheet::of_player(g);
+        for row in s.special.iter_mut().chain(&mut skills) {
+            let RowKey::Av(code) = row.key else { continue };
+            // The AVIF name may be translated or replaced; only the code identifies a skill.
+            let skill = SKILLS.contains(&code);
+            let (shown, permanent, description) = if skill {
+                chargen::current_skill(g, code, &row.description)
+            } else {
+                let Some((shown, permanent)) = value(g, code) else { continue };
+                (shown, permanent, sheet.attribute_description(g, code, &row.description))
+            };
+            row.description = description;
+            let detailed = g.tweaks.detailed_stats;
+            let cap = |v: f64| if detailed { v } else { av::capped(code, v) };
+            let (shown, permanent) = (cap(shown), cap(permanent));
+            row.value = Some(model::whole(shown));
+            row.mark = model::modified_mark(shown, permanent).map(|m| if skill || detailed { format!("({:+})", (shown.round() - permanent.round()) as i64) } else { m.to_string() });
         }
         // The player's tweak: the tag skills in bold [design: docs/design/tweaks.md].
         if g.tweaks.embolden_tags {
