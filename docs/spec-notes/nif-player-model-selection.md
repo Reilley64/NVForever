@@ -33,9 +33,12 @@ Part of #2387. The initial contract preceded the provisional implementation.
   `Player.GetChildBlocks "Bip01 Head"` returned `12`, matching `pcModel=1` `12`).
   NVForever resolves this through `Game::senses.first_person` (driven by
   `Game::set_first_person`). Non-`pcModel` mirror callers (such as JohnnyGuitar/SUP
-  unselected queries and `ModelHasBlock`) keep the third-person mirror default when
-  separate player models are published, and legacy single-tree hosts continue using
-  `ModelView::Reference`.
+  unselected queries) keep the third-person mirror default when separate player
+  models are published, and legacy single-tree hosts continue using
+  `ModelView::Reference`. `ModelHasBlock` on the player reads the active camera's rig
+  [observed: B42 Optics renames first-person nodes (`RenameNifBlock … 2`) only while
+  `ModelHasBlock player "NewIS"` holds in first person, which only works once if that
+  query reads the third-person rig; local patch, HTPC 2026-12-14].
 - [hypothesis] A missing explicitly selected rig returns the existing missing-node
   value; it must not fall back to the other player rig. On ordinary references,
   the player-only selector is ignored and the ordinary reference tree is used.

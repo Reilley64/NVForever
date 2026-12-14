@@ -167,12 +167,18 @@ impl ScriptInput {
         (self.held.contains(&code) || self.script_held.contains(&code)) && (ignore || !self.key_disabled(code))
     }
 
+    /// A control held: by its key or mouse button, an admitted virtual hold, or the
+    /// selected device's snapshot ([`ScriptInput::event_controls`], which reads a controller's
+    /// buttons and triggers too) [documented: JIP LN IsControlPressed reads the controller as
+    /// well; observed: B42 Optics' `IsControlPressed 6` never held for LT,
+    /// references/b42-optics-nvforever-diagnosis.md]. DisableControl blocks the non-key ones.
     pub fn control_pressed(&self, control: usize, ignore: bool) -> bool {
         if control >= CONTROLS { return false; }
         let (k,m)=self.binding(control as i64);
         let raw=[k,m].into_iter().flatten().any(|c| self.pressed(c,ignore));
         let permitted=ignore || k.or(m).is_some_and(|code| !self.key_disabled(code));
-        raw || (permitted && self.virtual_controls.contains(&(control as u8)))
+        let device=self.event_controls.is_some_and(|mask| mask & (1u32 << control) != 0);
+        raw || (permitted && (self.virtual_controls.contains(&(control as u8)) || device))
     }
 
     fn pressed_list(&self, mouse: bool, ignore: bool) -> Vec<u16> {
@@ -368,4 +374,23 @@ mod tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod device_control_tests {
+    use super::*;
+
+    /// A controller's hold reaches IsControlPressed through the selected device's snapshot
+    /// (B42 Optics' `IsControlPressed 6` while LT aims); DisableControl still blocks it.
+    #[test]
+    fn a_controller_hold_presses_the_control() {
+        let mut i = ScriptInput { bindings: vec![(None, Some(MOUSE_BASE + 1)); CONTROLS], ..ScriptInput::default() };
+        assert!(!i.control_pressed(6, false));
+        i.event_controls = Some(1 << 6);
+        assert!(i.control_pressed(6, false));
+        assert!(!i.control_pressed(5, false));
+        i.disabled_controls.insert(6);
+        assert!(!i.control_pressed(6, false));
+        assert!(i.control_pressed(6, true));
+    }
 }

@@ -13,13 +13,20 @@ fn published_reference_names_are_exact_and_instance_local() {
         g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::FirstPerson, tree("FirstOnly"));
         g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::ThirdPerson, tree("ThirdOnly"));
         g.scene.use_separate_player_models();
+        g.set_first_person(false);
         assert_eq!(has(g, "OwnedRefA", "OwnedAttachment"), XVal::Num(1.0));
         assert_eq!(has(g, "OwnedRefB", "OwnedAttachment"), XVal::Num(0.0));
         assert_eq!(has(g, "OwnedRefA", "ownedattachment"), XVal::Num(0.0));
         assert_eq!(has(g, "OwnedRefA", "Missing"), XVal::Num(0.0));
         assert_eq!(has(g, "OwnedRefA", ""), XVal::Num(0.0));
         assert_eq!(has(g, "PlayerREF", "ThirdOnly"), XVal::Num(1.0));
-        assert_eq!(has(g, "PlayerREF", "FirstOnly"), XVal::Num(0.0), "retain the mirror's existing default model");
+        assert_eq!(has(g, "PlayerREF", "FirstOnly"), XVal::Num(0.0), "third person reads the third-person rig");
+        // In first person the player's first-person rig answers (B42 Optics renames its
+        // first-person nodes once, while ModelHasBlock reads them).
+        g.set_first_person(true);
+        assert_eq!(has(g, "PlayerREF", "FirstOnly"), XVal::Num(1.0), "first person reads the first-person rig");
+        assert_eq!(has(g, "PlayerREF", "ThirdOnly"), XVal::Num(0.0));
+        g.set_first_person(false);
         g.scene.set_tree(FIRST, tree(""));
         assert_eq!(has(g, "OwnedRefA", ""), XVal::Num(0.0), "retain the file helper's empty-name result even with an unnamed scene node");
         assert!(g.scene.take_edits().is_empty(), "queries do not queue scene edits");
@@ -104,6 +111,7 @@ fn base_weapon_insert_node_replays_into_equipped_player_weapon_and_formats_block
         // not a `pcModel` selector: `2` formats `"Node%g"` -> `"Node2"`.
         g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::ThirdPerson, tree("Node2"));
         g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::FirstPerson, tree("FirstOnly"));
+        g.set_first_person(false);
         assert_eq!(query(g, "SetFunctionValue (ModelHasBlock PlayerREF \"Node%g\" 2)"), XVal::Num(1.0), "formats Node%g with 2 -> Node2");
         assert_eq!(query(g, "SetFunctionValue (ModelHasBlock PlayerREF \"FirstOnly\" 2)"), XVal::Num(0.0), "extra arg 2 is not treated as pcModel=1P");
     });
