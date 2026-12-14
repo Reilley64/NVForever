@@ -600,7 +600,7 @@ pub fn hover_boxes(mut pip: ResMut<PipBoy>, mut boxes: Query<(&TabHoverBox, &mut
     }
 }
 
-type ShownFrame = (Page, usize, Frame, bool, bool, u32);
+type ShownFrame = (Page, usize, Frame, bool, bool, u32, Option<crate::pad::Labels>);
 
 /// Rebuild the frame (and with it every page's body) when the Pip-Boy's page or tab
 /// changed, or it came up, or a page went over to its tiles or back, or the screen
@@ -655,7 +655,8 @@ pub fn draw(
     } else {
         false
     };
-    let want = pip.shown().then(|| (pip.page, pip.tab(), pip.frame, tiled, lifted, crate::cjk_font::revision()));
+    let status = pip.page == Page::Stats && pip.tab() == 0;
+    let want = pip.shown().then(|| (pip.page, pip.tab(), pip.frame, tiled, lifted, crate::cjk_font::revision(), status.then(crate::pad::labels)));
     if want == *shown && (want.is_none() || !roots.is_empty()) {
         return;
     }
@@ -663,7 +664,7 @@ pub fn draw(
     for e in &roots {
         commands.entity(e).despawn();
     }
-    let Some((page, tab, frame, tiled, lifted, _)) = want else { return };
+    let Some((page, tab, frame, tiled, lifted, _, _)) = want else { return };
     // The screen menu is plain, as the barter menu is: the device's own screen around the
     // pages is `device_screen.rs`'s, on the device only (docs/design/screen-menu.md §2).
     let device = frame == Frame::Device;
@@ -677,6 +678,9 @@ pub fn draw(
         }
         if !tiled {
             hand_built_page(r, &mut c, page, tab);
+        }
+        if status {
+            super::stats::browser_button(r, &mut c);
         }
     });
 }

@@ -2007,7 +2007,7 @@ pub(crate) struct StatsPage<'w> {
 
 /// Whether the page is eligible to prepare: the switch on and a tab of [`TILED_TABS`] showing.
 pub fn eligible(switch: TileMenus, pip: &PipBoy) -> bool {
-    switch.stats && pip.shown() && pip.page == Page::Stats && TILED_TABS.contains(&pip.tab())
+    switch.stats && pip.shown() && pip.page == Page::Stats && !pip.perk_browser && TILED_TABS.contains(&pip.tab())
 }
 
 /// A pass; `None` when the page is not eligible (nothing is touched then).

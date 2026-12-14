@@ -37,8 +37,10 @@
 //! again whenever what it shows changes ([`model::Snapshot`]) or the view does
 //! ([`StatsView`]).
 
+mod browser;
 pub mod model;
 pub mod read;
+pub(super) use browser::browser_button;
 
 #[cfg(test)]
 mod input_tests;
@@ -205,6 +207,8 @@ const GENERAL_SWITCH: Vec2 = Vec2::new(850.0, 50.0);
 /// What can be pointed at on the page.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
+    Browse,
+    Tag,
     /// CND, RAD, EFF.
     Sub(usize),
     /// A row of the tab's list.
@@ -228,6 +232,7 @@ pub enum Spot {
 pub struct StatsView {
     /// 0 CND, 1 RAD, 2 EFF; on the tiles in Hardcore also 3 H2O, 4 FOD, 5 SLP.
     pub status: usize,
+    browser_request: Option<Spot>,
     pub selected: [usize; 5],
     pub top: [usize; 5],
     /// Steps of 20 the description is scrolled by.
@@ -270,7 +275,7 @@ pub struct StatsView {
 
 impl Default for StatsView {
     fn default() -> StatsView {
-        StatsView { status: 0, selected: [0; 5], top: [0; 5], desc: 0, reputation: true, hover: None, limb: None, highlight: false, drawn_at: None, cycled: false, keep_limb: false, lens: [0; 5], desc_max: 0, rows_shown: [VISIBLE; 5], scroll_most: [None; 5], status_pages: 3 }
+        StatsView { status: 0, browser_request: None, selected: [0; 5], top: [0; 5], desc: 0, reputation: true, hover: None, limb: None, highlight: false, drawn_at: None, cycled: false, keep_limb: false, lens: [0; 5], desc_max: 0, rows_shown: [VISIBLE; 5], scroll_most: [None; 5], status_pages: 3 }
     }
 }
 
@@ -444,6 +449,7 @@ pub struct StateMemory {
     last: Option<Snapshot>,
     /// Reuse the selected perk's section while scrolling. Rebuild on reopening the tab.
     weapons: Option<(FormId, u8, String)>,
+    browser: Option<browser::Browser>,
     wheel: f32,
     aid: Option<Vec<(f32, AidStep)>>,
     logged: String,
@@ -460,6 +466,7 @@ pub struct StateMemory {
 #[derive(Resource, Debug, Default)]
 pub struct Prepared {
     pub snap: Option<Snapshot>,
+    browsing: bool,
     /// The page opened, or its tab or frame changed, this frame.
     pub new: bool,
 }
@@ -470,7 +477,7 @@ pub struct Prepared {
 #[allow(clippy::too_many_arguments)]
 pub fn prepare(
     mut commands: Commands,
-    pip: Res<PipBoy>,
+    mut pip: ResMut<PipBoy>,
     view: Option<ResMut<StatsView>>,
     screen: Option<Res<PipBoyScreen>>,
     mut input: Input,
@@ -492,6 +499,23 @@ pub fn prepare(
         commands.init_resource::<StatsView>();
         return;
     };
+    let request = view.bypass_change_detection().browser_request.take();
+    if pip.open() && pip.page == Page::Stats && !held {
+        let key = |k| mem.page == Some((pip.tab(), pip.frame)) && input.keys.just_pressed(k);
+        if pip.tab() == 0 && (request == Some(Spot::Browse) || key(KeyCode::KeyP)) {
+            pip.browse_perks(true);
+        } else if pip.perk_browser && (request == Some(Spot::Browse) || key(KeyCode::Escape)) {
+            pip.browse_perks(false);
+        }
+    }
+    let browser_changed = prepared.browsing != pip.perk_browser;
+    prepared.browsing = pip.perk_browser;
+    if browser_changed {
+        mem.weapons = None;
+        if let Some(browser) = mem.browser.take() {
+            browser.restore(&mut view);
+        }
+    }
     if !pip.shown() || pip.page != Page::Stats {
         input.wheel.clear();
         mem.page = None;
@@ -502,12 +526,12 @@ pub fn prepare(
     }
     let tab = pip.tab();
     let page = Some((tab, pip.frame));
-    let new = mem.page != page;
+    let new = mem.page != page || browser_changed;
     mem.page = page;
     prepared.new = new;
     if new {
         change(&mut view, |v| {
-            v.highlight = false;
+            v.highlight = pip.perk_browser;
             v.hover = None;
             v.limb = None;
         });
@@ -647,6 +671,17 @@ pub fn prepare(
             row.description = long_description();
         }
     }
+    if pip.perk_browser {
+        if let Some(rt) = src.script.as_mut().and_then(|s| s.bypass_change_detection().rt.as_mut()) {
+            let tag = !held && !new && (request == Some(Spot::Tag) || input.keys.just_pressed(KeyCode::KeyT));
+            crate::script::with_world(rt, src.sim.bypass_change_detection(), |rt| {
+                let browser = mem.browser.get_or_insert_with(|| browser::Browser::open(&mut rt.game, &mut view));
+                snap.perks = browser.rows(&mut rt.game, view.selected[3], tag);
+            });
+        } else {
+            snap.perks.clear();
+        }
+    }
     // Keep the selection within the lists.
     let lens = [0, snap.special.len(), snap.skills.len(), snap.perks.len(), snap.rows(4, view.reputation).len()];
     if view.lens != lens {
@@ -658,7 +693,7 @@ pub fn prepare(
             }
         });
     }
-    if tab != 3 {
+    if tab != 3 || pip.perk_browser {
         mem.weapons = None;
     } else if let Some(row) = snap.perks.get_mut(view.selected[tab]) {
         if let (model::RowKey::Perk(id), Some(rt)) = (row.key, src.script.as_mut().and_then(|s| s.bypass_change_detection().rt.as_mut())) {
@@ -742,6 +777,10 @@ pub fn draw(
             Card::new(AP.0, AP.1, built_in_label("sStatsAP"), value(snap.ap)),
             Card::new(XP.0, XP.1, built_in_label("sStatsXP"), snap.xp_percent.map_or_else(|| value(snap.xp), |p| format!("{p:.0}%"))),
         ];
+        if prepared.browsing {
+            browser::draw(p, &mut c, v, snap);
+            return;
+        }
         frame::heading(p, &mut c, Page::Stats.title(), &cards);
         match tab {
             0 => status(p, &mut c, v, snap),
@@ -910,7 +949,13 @@ fn on_click(click: On<PointerClick>, spots: Query<&Spot>, view: Option<ResMut<St
     }
     change(&mut view, |v| match spot {
         Spot::Sub(i) => v.status = i,
-        Spot::Row(i) => v.select(tab, i),
+        Spot::Row(i) => {
+            v.select(tab, i);
+            if pip.perk_browser && click.button == PointerButton::Secondary {
+                v.browser_request = Some(Spot::Tag);
+            }
+        }
+        Spot::Browse | Spot::Tag => v.browser_request = Some(spot),
         Spot::Switch => v.switch(),
         Spot::Hint(SWITCH_LIMBS) => v.cycle_limb(),
         Spot::DescUp => v.scroll_desc(-1),

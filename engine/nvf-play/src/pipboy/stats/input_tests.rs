@@ -59,6 +59,36 @@ fn input_app(status: usize, tab: usize) -> App {
 }
 
 #[test]
+fn perk_browser_is_status_only_and_back_keeps_the_pipboy_open() {
+    let press = |app: &mut App, k| {
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(k);
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset(k);
+    };
+    for tab in 1..5 {
+        let mut app = input_app(0, tab);
+        press(&mut app, KeyCode::KeyP);
+        let pip = app.world().resource::<PipBoy>();
+        assert!(!pip.perk_browser);
+        assert_eq!(pip.tab(), tab);
+    }
+    let mut app = input_app(1, 0);
+    app.init_resource::<super::super::repair::PipRepair>()
+        .init_resource::<super::super::item_mod::PipItemMod>()
+        .add_message::<crate::menu::MenuInput>()
+        .add_systems(Update, super::super::close_keys.before(prepare));
+    press(&mut app, KeyCode::KeyP);
+    assert!(app.world().resource::<PipBoy>().perk_browser);
+    assert_eq!(app.world().resource::<PipBoy>().tab(), 3);
+    press(&mut app, KeyCode::Escape);
+    let pip = app.world().resource::<PipBoy>();
+    assert!(!pip.perk_browser);
+    assert_eq!(pip.tab(), 0);
+    assert_eq!(app.world().resource::<StatsView>().status, 1);
+    assert!(app.world().resource::<Messages<crate::menu::MenuInput>>().is_empty());
+}
+
+#[test]
 fn rad_a_uses_one_carried_radaway_and_keeps_status_even_when_empty() {
     for count in [0, 2] {
         let mut app = input_app(1, 0);
