@@ -246,13 +246,15 @@ impl LevelUp {
                     })
                     .collect();
                 let id = p.perks.get(self.selected).copied();
-                let d = id.and_then(|id| g.data.perks.get(&id));
-                let info = match (id, d) {
-                    // The player's tweak names the perk's plugins [design: docs/design/tweaks.md].
-                    (Some(id), Some(d)) if g.tweaks.perk_plugin_names => format!("{}\n\n({})", rules::perk_info(&chargen::requirement_line(g, id), d.ranks.max(1), &d.description), g.data.form_plugins(id).join(", ")),
-                    (Some(id), Some(d)) => rules::perk_info(&chargen::requirement_line(g, id), d.ranks.max(1), &d.description),
-                    _ => String::new(),
-                };
+                let requirements = id.map(|id| chargen::perk_requirements(g, id, self.level)).unwrap_or_default();
+                let d = id.and_then(|id| g.perk_def(id));
+                let mut info = String::new();
+                if let (Some(id), Some(d)) = (id, d) {
+                    info = rules::perk_info(&requirements, d.ranks.max(1), &d.description);
+                    if g.tweaks.perk_plugin_names {
+                        info.push_str(&format!("\n\n({})", g.data.form_plugins(id).join(", ")));
+                    }
+                }
                 (rows, d.and_then(|d| d.icon.clone()), info, rules::perk_counter(p.left()))
             }
             _ => {

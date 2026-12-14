@@ -465,7 +465,7 @@ const AV_FUNCTIONS: [u16; 2] = [0x0E, 0x1EF];
 /// leaves out: one on another function, and a S.P.E.C.I.A.L. "greater than 1"
 /// [hypothesis: Four Eyes holds Perception > 1 and < 10 and the screenshot shows only
 /// "PER < 10"; why the first is left out is not known].
-fn requirement(g: &Game, c: &Condition) -> Option<String> {
+fn requirement(g: &Game, c: &Condition, missing: Option<f64>) -> Option<String> {
     if !AV_FUNCTIONS.contains(&c.function) {
         return None;
     }
@@ -479,14 +479,20 @@ fn requirement(g: &Game, c: &Condition) -> Option<String> {
     }
     let name = g.data.actor_value_info(code).map(|i| i.short_name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| skill_name(g, code));
     let op = match c.cmp {
-        Cmp::Ge => return Some(format!("{name} {n}")),
+        Cmp::Ge => return Some(match missing {
+            Some(value) => format!("{name} {value}/{n}"),
+            None => format!("{name} {n}"),
+        }),
         Cmp::Eq => "=",
         Cmp::Ne => "!=",
         Cmp::Gt => ">",
         Cmp::Lt => "<",
         Cmp::Le => "<=",
     };
-    Some(format!("{name} {op} {n}"))
+    Some(match missing {
+        Some(value) => format!("{name} {op} {n} (now {value})"),
+        None => format!("{name} {op} {n}"),
+    })
 }
 
 /// The "Req:" line of a perk or trait [observed: the trait and level-up menus' screenshots,
@@ -517,11 +523,41 @@ pub fn requirement_line(g: &Game, perk: FormId) -> String {
         if !line.is_empty() {
             line.push_str(if k > 0 && conds[k - 1].or { " or " } else { ", " });
         }
-        if let Some(r) = requirement(g, c) {
+        if let Some(r) = requirement(g, c, None) {
             line.push_str(&r);
         }
     }
     line.trim_end().to_string()
+}
+
+/// Show current/required only for a shortfall. Re-read only player AV checks here:
+/// opening a description must not run a script or roll a random condition again.
+pub fn perk_requirements(g: &mut Game, perk: FormId, level: i32) -> String {
+    let Some(p) = g.perk_def(perk) else { return String::new() };
+    let mut parts = Vec::new();
+    let min = p.min_level;
+    if level < i32::from(min) {
+        parts.push(format!("Level {level}/{min}"));
+    } else if min > 1 {
+        parts.push(format!("Level {min}"));
+    }
+    let conditions = p.conditions.clone().unwrap_or_default();
+    for group in conditions.split_inclusive(|c| !c.or) {
+        // A satisfied alternative makes the whole group optional. For a mixed
+        // group keep the original numbers rather than guess about the other arm.
+        let mut values = Vec::new();
+        if group.iter().all(|c| AV_FUNCTIONS.contains(&c.function) && matches!(c.run_on, crate::cond::RunOn::Subject)) {
+            values = g.eval_conditions(group, Some(FormId::PLAYER_REF), None, "perk requirement");
+            if values.iter().any(|v| v.passed) {
+                values.clear();
+            }
+        }
+        let alternatives: Vec<_> = group.iter().enumerate().filter_map(|(i, c)| requirement(g, c, values.get(i).map(|v| v.value))).collect();
+        if !alternatives.is_empty() {
+            parts.push(alternatives.join(" or "));
+        }
+    }
+    if parts.is_empty() { "--".into() } else { parts.join(", ") }
 }
 
 #[cfg(test)]
