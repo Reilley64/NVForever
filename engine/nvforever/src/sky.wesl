@@ -10,11 +10,13 @@
 import bevy_pbr::{
     render::pbr_fragment::pbr_input_from_standard_material,
     render::pbr_functions::{alpha_discard, premultiply_alpha},
-    render::forward_io::{VertexOutput, FragmentOutput},
+    render::forward_io::{Vertex, VertexOutput, FragmentOutput},
+    render::view_transformations::position_world_to_clip,
     render::pbr_types::{STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD},
     render::mesh_view_bindings::{view, globals},
-    render::mesh_functions::get_world_from_local,
+    render::mesh_functions::{get_world_from_local, mesh_position_local_to_world, mesh_normal_local_to_world},
 };
+import bevy_render::color_operations::srgb_to_linear;
 import nvf_assets::tone_input::to_tonemap_input;
 import nvf_assets::tone_input::is_tone_clipped;
 
@@ -48,6 +50,7 @@ struct SkyLight {
     // Visual preset sky overrides (tone_presets.rs): x sky brightness scale (1 unchanged),
     // y sky saturation multiplier (1 unchanged).
     preset: vec4<f32>,
+    dome: array<vec4<f32>, 3>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sky: SkyLight;
@@ -380,6 +383,29 @@ fn night_star_factor(instance_index: u32, world_position: vec3<f32>, added: vec3
         return night_twinkle(dir);
     }
     return 1.0;
+}
+
+// All sky shapes use sky_mesh. Match Bevy's position calculation exactly: the
+// cloud proxy uses the standard vertex shader and tests for equal dome depth.
+@vertex
+fn vertex(v: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let world = get_world_from_local(v.instance_index);
+    out.world_position = mesh_position_local_to_world(world, vec4(v.position, 1.0));
+    out.position = position_world_to_clip(out.world_position.xyz);
+    @if(VERTEX_NORMALS) out.world_normal = mesh_normal_local_to_world(v.normal, v.instance_index);
+    @if(VERTEX_UVS_A) out.uv = v.uv;
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX) out.instance_index = v.instance_index;
+    @if(VERTEX_COLORS) out.color = v.color;
+    @if(VERTEX_COLORS) if sky.params.w > 1.5 {
+        // dome_color: mix the weather in display space, then grade each vertex
+        // in linear light before interpolation, not each interpolated fragment.
+        let rgb = srgb_to_linear(v.color.r * sky.dome[0].rgb + v.color.g * sky.dome[1].rgb + v.color.b * sky.dome[2].rgb);
+        let luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+        let graded = max(vec3(luma) + (rgb - vec3(luma)) * sky.preset.y, vec3(0.0)) * sky.preset.x;
+        out.color = vec4(graded, 1.0);
+    }
+    return out;
 }
 
 @fragment
