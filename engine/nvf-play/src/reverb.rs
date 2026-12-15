@@ -407,8 +407,13 @@ impl Reverb {
 
     /// One frame: the dry frame with its reflections and reverb.
     pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let (wl, wr) = self.wet(0.5 * (l + r) * self.send);
+        let (wl, wr) = self.reflections(l, r);
         (l + wl, r + wr)
+    }
+
+    /// The same stereo send without the dry pair (positioned mono PCM).
+    pub(crate) fn reflections(&mut self, l: f32, r: f32) -> (f32, f32) {
+        self.wet(0.5 * (l + r) * self.send)
     }
 
     /// The next frame of the tail after the input has ended; `None` once it has died.
