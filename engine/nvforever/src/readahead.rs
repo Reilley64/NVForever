@@ -578,6 +578,7 @@ pub fn read_ahead(
     }
     let Some(aw) = actor_world.as_deref().filter(|_| !ahead.off) else { return };
     let t0 = Instant::now();
+    let _measured = crate::stream_pace::costs::Timed(&crate::stream_pace::costs::AHEAD, t0);
     // A visible actor's requests share this FIFO with ring preparation. Keep
     // the full original slice while a drawer waits, without reordering jobs.
     let urgent = !ahead.wanted.is_empty() || !ahead.anims_wanted.is_empty();

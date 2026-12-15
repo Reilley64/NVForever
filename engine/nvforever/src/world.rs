@@ -588,7 +588,13 @@ pub fn stream(
     };
     let frame = CellFrame { start: frame_start, deadline, budgeted: paced, stagger, behind_screen, pool_start, pool_travel };
     let radius = streamer.radius;
+    use crate::stream_pace::costs;
+    use std::sync::atomic::Ordering::Relaxed;
+    let start = std::time::Instant::now();
+    commands.queue(|_: &mut bevy::prelude::World| costs::APPLY.store(costs::stamp(), Relaxed));
     stream_cells(&mut commands, &world, &mut streamer, root, (centre, radius), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
+    commands.queue(|_: &mut bevy::prelude::World| costs::APPLY.store(costs::stamp().saturating_sub(costs::APPLY.load(Relaxed)), Relaxed));
+    costs::STREAM.store(start.elapsed().as_micros() as u64, Relaxed);
     if paced {
         pace.spent(frame_start.elapsed());
     }
@@ -1148,6 +1154,7 @@ impl CellSpawn {
                 self.start = Some(start);
                 return false;
             }
+            crate::stream_pace::costs::STARTS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
             self.start = start.step(commands, self.entity, world, models, terrain, grass, apart.then_some(&mut self.grass));
         }
         true
@@ -1615,6 +1622,7 @@ fn read_ahead_cells_with(
                 POOL_CELL_WORK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 CellAhead { models: ahead_keys(models), terrain, ready: false, warm }
             });
+            crate::stream_pace::costs::LIST.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
             ahead.listing.insert(c, listing);
         }
     }
@@ -1818,7 +1826,9 @@ pub fn take_cell_work(
     } else {
         None
     };
-    models.take_fetched(time.elapsed_secs_f64(), budget);
+    let n = models.take_fetched(time.elapsed_secs_f64(), budget);
+    crate::stream_pace::costs::TAKEN.store(n as u64, std::sync::atomic::Ordering::Relaxed);
+    crate::stream_pace::costs::MODELS.store(started.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
     if !free {
         pace.spent(started.elapsed());
     }

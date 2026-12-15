@@ -367,7 +367,51 @@ pub fn finish(mut pace: ResMut<StreamPace>, loading: Option<Res<nvf_play::loadin
 
 pub fn report(mut exit: MessageReader<AppExit>, pace: Res<StreamPace>) {
     if exit.read().next().is_some() {
+        costs::dump();
         info!("{}", pace.summary());
+    }
+}
+
+
+// Local diagnostic build only: retain timings until exit to avoid measuring logging.
+pub(crate) mod costs {
+    use super::*;
+    use bevy::render::mesh::allocator::{nvf_mesh_alloc, NvfMeshAlloc};
+    pub static APPLY: AtomicU64 = AtomicU64::new(0);
+    pub static STREAM: AtomicU64 = AtomicU64::new(0);
+    pub static MODELS: AtomicU64 = AtomicU64::new(0);
+    pub static TAKEN: AtomicU64 = AtomicU64::new(0);
+    pub static AHEAD: AtomicU64 = AtomicU64::new(0);
+    pub static PARTS: AtomicU64 = AtomicU64::new(0);
+    pub static STARTS: AtomicU64 = AtomicU64::new(0);
+    pub static LIST: AtomicU64 = AtomicU64::new(0);
+    static RECORDS: std::sync::Mutex<Vec<[u64; 18]>> = std::sync::Mutex::new(Vec::new());
+    pub fn stamp() -> u64 {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_micros() as u64
+    }
+    pub struct Timed(pub &'static AtomicU64, pub Instant);
+    impl Drop for Timed {
+        fn drop(&mut self) { self.0.fetch_add(self.1.elapsed().as_micros() as u64, Ordering::Relaxed); }
+    }
+    pub fn sample(frame: Res<bevy::diagnostic::FrameCount>, streamer: Option<Res<crate::world::Streamer>>, mut previous: Local<NvfMeshAlloc>, mut last: Local<u64>, pace: Res<StreamPace>) {
+        let now = stamp();
+        let interval = now - *last;
+        *last = now;
+        let cur = nvf_mesh_alloc();
+        let delta = cur.since(&previous);
+        *previous = cur;
+        let take = |n: &AtomicU64| n.swap(0, Ordering::Relaxed);
+        let row = [frame.0 as u64, interval, pace.adaptive.update.map_or(0, |d| d.as_micros() as u64),
+            take(&STREAM), take(&APPLY), take(&MODELS), take(&TAKEN), take(&AHEAD), take(&PARTS),
+            take(&STARTS), take(&LIST), streamer.as_ref().map_or(0, |s| s.loaded.len() as u64),
+            streamer.as_ref().map_or(0, |s| s.spawning.len() as u64),
+            (delta.ms*1000.0) as u64, delta.written, delta.freed, delta.slab_bytes, delta.copied_bytes];
+        let mut rows = RECORDS.lock().unwrap();
+        if rows.len()<12000 { rows.push(row); }
+    }
+    pub fn dump() {
+        for r in RECORDS.lock().unwrap().iter() { info!("entry-cost: {r:?}"); }
     }
 }
 

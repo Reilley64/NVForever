@@ -455,6 +455,7 @@ pub struct ActorStats {
 /// (`ActorParts::take_fetched`).
 pub fn take_background_work(parts: Option<ResMut<nvf_assets::actor::ActorParts>>, mut models: nvf_assets::model::ModelCtx, time: Res<Time>) {
     if let Some(mut parts) = parts {
+        let _measured = crate::stream_pace::costs::Timed(&crate::stream_pace::costs::PARTS, std::time::Instant::now());
         parts.take_fetched(&mut models, time.elapsed_secs_f64());
     }
 }

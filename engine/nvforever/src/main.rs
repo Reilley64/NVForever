@@ -2963,6 +2963,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .init_resource::<stream_pace::StreamPace>()
     .add_systems(First, stream_pace::follow)
     .add_systems(Last, stream_pace::finish.before(frame_pace::cap_rate))
+    .add_systems(Last, stream_pace::costs::sample.after(stream_pace::finish).before(frame_pace::cap_rate))
     .add_systems(Last, stream_pace::report)
     .init_resource::<AnimCost>()
     .add_systems(Update, advance_animations)
