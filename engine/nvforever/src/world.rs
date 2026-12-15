@@ -589,10 +589,33 @@ pub fn stream(
     let frame = CellFrame { start: frame_start, deadline, budgeted: paced, stagger, behind_screen, pool_start, pool_travel };
     let radius = streamer.radius;
     stream_cells(&mut commands, &world, &mut streamer, root, (centre, radius), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
+    if stagger && !streamer.ahead.spawn_pending && std::time::Instant::now() < deadline {
+        if let Some((dx, dy)) = approaching_edge(g.x, g.y) {
+            if terrain.folds() {
+                // Only the entering row of the ring already read. Do not
+                // start a cell, grass, scripts, residents or physics early.
+                for i in -radius..=radius {
+                    let c = (centre.0 + dx * (radius + 1) + dy * i, centre.1 + dy * (radius + 1) + dx * i);
+                    let prep = streamer.ahead.listed.get_mut(&c).and_then(|a| a.terrain.as_mut());
+                    if prep.is_some_and(|p| p.upload_one(&mut models.meshes)) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
     if paced {
         pace.spent(frame_start.elapsed());
     }
     crate::profile::actor_spawns(streamer.stats.actors.equipment_spawns - before.0, streamer.stats.actors.record_spawns - before.1);
+}
+
+/// A short lead on the nearest boundary, including west and south of zero.
+fn approaching_edge(x: f32, y: f32) -> Option<(i32, i32)> {
+    let x = x.rem_euclid(CELL_SIZE);
+    let y = y.rem_euclid(CELL_SIZE);
+    [(x, (-1, 0)), (CELL_SIZE - x, (1, 0)), (y, (0, -1)), (CELL_SIZE - y, (0, 1))]
+        .into_iter().filter(|(d, _)| *d < 384.0).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, dir)| dir)
 }
 
 /// What [`stream_cells`] may spend of the frame: from `start`, until `deadline` when
@@ -710,11 +733,11 @@ fn stream_cells(
         deadline
     };
 
-    // Share one terrain quadrant or grass start across *all* cells in
-    // this update, even if queuing the first took almost no CPU time.
+    // Charge at most one new terrain upload or grass start across all cells.
+    // Already uploaded quadrants still obey the CPU deadline.
     let mut stepped = false;
-    let mut stop = || {
-        (sliced && std::time::Instant::now() >= deadline) || (stagger && std::mem::replace(&mut stepped, true))
+    let mut stop = |uploaded: bool| {
+        (sliced && std::time::Instant::now() >= deadline) || (stagger && !uploaded && std::mem::replace(&mut stepped, true))
     };
 
     // Cells under way first, nearest first.
@@ -1140,11 +1163,11 @@ impl CellSpawn {
     /// frames (hidden meanwhile), so its grass can be grown on a read thread; a cell
     /// loaded whole grows it here.
     #[allow(clippy::too_many_arguments)]
-    fn start(&mut self, commands: &mut Commands, world: &WorldData, models: &mut ModelCtx, terrain: &mut TerrainMaterials, grass: &mut crate::grass::GrassCtx, over_frames: bool, mut stop: impl FnMut() -> bool) -> bool {
+    fn start(&mut self, commands: &mut Commands, world: &WorldData, models: &mut ModelCtx, terrain: &mut TerrainMaterials, grass: &mut crate::grass::GrassCtx, over_frames: bool, mut stop: impl FnMut(bool) -> bool) -> bool {
         let steps = start_in_steps();
         let apart = over_frames && crate::stream_pace::on_read_threads();
         while let Some(start) = self.start.take() {
-            if steps && stop() {
+            if steps && stop(matches!(&start, CellStart::Terrain { spawn, .. } if spawn.next_uploaded())) {
                 self.start = Some(start);
                 return false;
             }
@@ -3939,6 +3962,16 @@ pub(crate) mod tests {
         assert_eq!(ahead.world, 2);
         assert!(ahead.listed.is_empty());
         assert!(ahead.waiting.is_empty());
+    }
+
+    #[test]
+    fn terrain_uploads_only_near_the_closest_edge() {
+        assert_eq!(approaching_edge(14984.0, 52830.0), None);
+        assert_eq!(approaching_edge(14984.0, 53000.0), Some((0, 1)));
+        assert_eq!(approaching_edge(-100.0, -30.0), Some((0, 1)));
+        assert_eq!(approaching_edge(-4095.0, -30.0), Some((-1, 0)));
+        assert_eq!(approaching_edge(4095.0, 1200.0), Some((1, 0)));
+        assert_eq!(approaching_edge(-1500.0, 2.0), Some((0, -1)));
     }
 
     #[test]

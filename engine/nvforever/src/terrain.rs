@@ -2001,6 +2001,8 @@ pub struct QuadMeshes {
     base: Option<Mesh>,
     layers: HashMap<usize, Mesh>,
     folded: Option<Mesh>,
+    /// Folded geometry uploaded before crossing. Keep the CPU mesh for capture.
+    uploaded: Option<Handle<Mesh>>,
 }
 
 /// Build quadrant `q`'s meshes over `surface` as `draw` says (on a worker thread: when a
@@ -2085,6 +2087,18 @@ pub(crate) fn prepare_land(land: Land, around: &[Option<Vec<Layer>>; 4], grid: (
 }
 
 impl TerrainPrep {
+    /// Queue one quadrant without creating entities or choosing a material.
+    /// An unused handle drops with its read-ahead listing.
+    pub(crate) fn upload_one(&mut self, meshes: &mut Assets<Mesh>) -> bool {
+        for quad in &mut self.quads {
+            if let (None, Some(mesh)) = (&quad.uploaded, &quad.folded) {
+                quad.uploaded = Some(meshes.add(mesh.clone()));
+                return true;
+            }
+        }
+        false
+    }
+
     /// [design] The landscape textures its quadrants draw, as `quadrant_draws` asks
     /// `TerrainCtx::texture_of` for them: each quadrant's base (its last base layer's LTEX,
     /// the default ground without one) and painted layers, as (diffuse, normal) paths
@@ -2225,6 +2239,10 @@ impl TerrainSpawn {
 
     /// The landscape and the cell's grid square (for the grass, world.rs).
     pub fn grid(&self) -> (i32, i32) { self.grid }
+
+    pub(crate) fn next_uploaded(&self) -> bool {
+        self.quads.as_slice().first().is_some_and(|(_, q)| q.uploaded.is_some())
+    }
 
     /// Spawn the next quadrant; `true` when none is left.
     pub fn step(&mut self, commands: &mut Commands, cell: Entity, world: &WorldData, tm: &mut TerrainCtx) -> bool {
@@ -2449,8 +2467,8 @@ struct NearDraw<'a, 'w, 's> {
 }
 
 impl NearDraw<'_, '_, '_> {
-    fn spawn(&mut self, tm: &mut TerrainCtx, out: &mut SpawnedQuadrant, q: u8, mesh: Mesh, mat: MeshMaterialAny) {
-        let mesh = tm.assets.meshes.add(mesh);
+    fn spawn(&mut self, tm: &mut TerrainCtx, out: &mut SpawnedQuadrant, q: u8, mesh: Mesh, mat: MeshMaterialAny, uploaded: Option<Handle<Mesh>>) {
+        let mesh = uploaded.unwrap_or_else(|| tm.assets.meshes.add(mesh));
         let id = mesh.id();
         let land = (Mesh3d(mesh), Transform::IDENTITY, self.visibility, LandMesh, LandQuadrant(q));
         let e = match mat {
@@ -2471,7 +2489,7 @@ impl NearDraw<'_, '_, '_> {
 #[allow(clippy::too_many_arguments)]
 fn quadrant_draws(mut near: Option<NearDraw>, world: &WorldData, drawn: &[Layer], q: u8, meshes: QuadMeshes, tile: f32, tm: &mut TerrainCtx, folds: bool, mut capture: Option<&mut crate::terrain_surface::SurfaceCell>) -> SpawnedQuadrant {
     use crate::terrain_surface::{CaptureDraw, CapturePath, CaptureSource, DetailBase, DetailCapture, SurfaceCaptureMaterial};
-    let QuadMeshes { base: mut base_mesh, layers: mut layer_meshes, folded } = meshes;
+    let QuadMeshes { base: mut base_mesh, layers: mut layer_meshes, folded, uploaded } = meshes;
     let count = near.as_ref().is_some_and(|n| n.count);
     let most = folded_layers(tile);
     // The repeat for the shader to work the texture coordinate out with, 0 when the mesh
@@ -2513,7 +2531,7 @@ fn quadrant_draws(mut near: Option<NearDraw>, world: &WorldData, drawn: &[Layer]
             });
         }
         if let Some(near) = near.as_mut() {
-            near.spawn(tm, &mut out, q, mesh, MeshMaterialAny::Folded(mat));
+            near.spawn(tm, &mut out, q, mesh, MeshMaterialAny::Folded(mat), uploaded.filter(|_| n > 0));
         }
         if count && n > 0 {
             tm.tm.cache.folded_quadrants += 1;
@@ -2538,7 +2556,7 @@ fn quadrant_draws(mut near: Option<NearDraw>, world: &WorldData, drawn: &[Layer]
                 detail = Some(DetailParts { base: DetailBase::Single(mat.clone()), vertices: detail_vertices(&mesh), cell_local: false, opacity: Vec::new(), overflow: Vec::new() });
             }
             if let Some(near) = near.as_mut() {
-                near.spawn(tm, &mut out, q, mesh, MeshMaterialAny::Nif(mat));
+                near.spawn(tm, &mut out, q, mesh, MeshMaterialAny::Nif(mat), None);
             }
         }
     }
@@ -2560,7 +2578,7 @@ fn quadrant_draws(mut near: Option<NearDraw>, world: &WorldData, drawn: &[Layer]
                 }
             }
             if let Some(near) = near.as_mut() {
-                near.spawn(tm, &mut out, q, mesh, MeshMaterialAny::Nif(mat));
+                near.spawn(tm, &mut out, q, mesh, MeshMaterialAny::Nif(mat), None);
             }
             if count {
                 tm.tm.cache.layers += 1;
@@ -5483,10 +5501,16 @@ mod tests {
             app.world_mut().resource_mut::<TerrainCache>().textures.extend(ids.into_iter().map(|id| (id, Some(DEFAULT_DIFFUSE.to_string()))));
             let cell = app.world_mut().spawn_empty().id();
             let (prep_land, prep_around) = (land.clone(), around.clone());
-            app.world_mut().run_system_once(move |mut commands: Commands, world: Res<WorldData>, mut terrain: TerrainMaterials, mut models: ModelCtx| {
-                let prep = prepare_land(prep_land.clone(), &prep_around, grid, 256.0);
+            let uploaded = app.world_mut().run_system_once(move |mut commands: Commands, world: Res<WorldData>, mut terrain: TerrainMaterials, mut models: ModelCtx| {
+                let mut prep = prepare_land(prep_land.clone(), &prep_around, grid, 256.0);
+                assert!(prep.upload_one(&mut models.meshes));
+                let uploaded = prep.quads[0].uploaded.as_ref().unwrap().id();
+                assert_eq!(prep.quads.iter().filter(|q| q.uploaded.is_some()).count(), 1);
                 spawn_terrain_with(&mut commands, cell, &world, prep, &mut TerrainCtx { tm: &mut terrain, assets: &mut models }, folds, true);
+                uploaded
             }).unwrap();
+            let mut meshes = app.world_mut().query::<&Mesh3d>();
+            assert_eq!(meshes.iter(app.world()).filter(|m| m.0.id() == uploaded).count(), usize::from(folds));
             let reference = prepare_land(land.clone(), &around, grid, 256.0);
             let surface = app.world().get::<SurfaceCell>(cell).expect("a capture");
             let images = app.world().resource::<Assets<Image>>();
