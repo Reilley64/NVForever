@@ -273,12 +273,12 @@ original view.
 
 | At the table | Controller | Keyboard |
 | --- | --- | --- |
-| Switch between seated first person and over the shoulder | Click right stick | V |
+| Switch between seated first person and over the shoulder | Toggle POV (LB) | Middle mouse |
 | Look around | Right stick | I, J, K, L |
 | Inspect the active hand | Hold D-pad down | Hold down arrow |
 | Inspect the dealer's cards | Hold D-pad up | Hold up arrow |
 
-Release to return to the action. Each visit starts in first person. The corner
+Release to return to the action. Each visit starts in first person. The controller follows Toggle POV unless it conflicts with a table action, in which case LB switches views. F stays Hit. The corner
 prompts use the usual blackjack controls. **Blackjack Hand Total** still controls
 the running total. The compact display counts only landed, visible cards. The
 camera, hands, chips and sounds follow the existing deal and settlement events,

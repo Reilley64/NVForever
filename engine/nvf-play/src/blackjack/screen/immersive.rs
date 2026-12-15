@@ -3,13 +3,14 @@
 
 use super::{amber, at, u, BlackjackButton, BlackjackInput, Button, Ctx, FontKind, Session, EDGE};
 use crate::blackjack::{outcome_word, CARD_SECONDS, REVEAL_SECONDS};
-use crate::pad::{hint, BLACKJACK_VIEW};
+use crate::pad::{at_menu, hint};
 use bevy::prelude::*;
 use fnv_game::blackjack::{total, Card, Seat};
 use fnv_util::words::{tr, trf};
 
 #[derive(Debug)]
 pub(super) struct Hud {
+    pub(super) camera: String,
     bank: String,
     standing: String,
     hands: Vec<(String, bool)>,
@@ -31,7 +32,7 @@ impl Hud {
             .filter(|c| c.seat == seat && now >= c.since + CARD_SECONDS && (seat != Seat::Dealer || c.index != 1 || flipped))
             .map(|c| c.card).collect::<Vec<_>>();
         let up = cards(Seat::Dealer);
-        let dealer = (!up.is_empty()).then(|| format!("{}   {}", trf("Dealer: {cards}", &[("cards", &names(&up))]), hint(&[KeyCode::ArrowUp], BLACKJACK_VIEW)));
+        let dealer = (!up.is_empty()).then(|| format!("{}   {}", trf("Dealer: {cards}", &[("cards", &names(&up))]), hint(&[KeyCode::ArrowUp], at_menu(fnv_game::blackjack::MENU_CODE))));
         let busy = s.busy(now);
         let split = s.table.hands.len() > 1;
         let mut hands = Vec::new();
@@ -48,7 +49,7 @@ impl Hud {
             }
             let mut line = format!("{label}   {}", names(&hand));
             if !split || active {
-                line.push_str(&format!("   {}", hint(&[KeyCode::ArrowDown], BLACKJACK_VIEW)));
+                line.push_str(&format!("   {}", hint(&[KeyCode::ArrowDown], at_menu(fnv_game::blackjack::MENU_CODE))));
             }
             hands.push((line, !split || active));
         }
@@ -79,14 +80,14 @@ impl Hud {
         let bank = format!("{} {chips}    {}", tr("Your chips:"), trf("Bet: {bet}", &[("bet", &bet)]));
         let standing = format!("{} {earnings}", s.earnings_title());
         let actions = if busy { Vec::new() } else { s.buttons().into_iter().flatten().collect() };
-        Self { bank, standing, hands, dealer, result, actions }
+        Self { bank, standing, hands, dealer, result, actions, camera: String::new() }
     }
 
     pub(super) fn spawn(&self, root: &mut ChildSpawnerCommands, c: &mut Ctx, view_w: f32) {
         const ROW: f32 = 38.0;
-        let camera = hint(&[KeyCode::KeyV], BLACKJACK_VIEW);
+        let camera = self.camera.as_str();
         let width = |text: &str| c.text_width(FontKind::Menu, text);
-        let hint_w = self.actions.iter().map(|(_, h, _)| width(h)).fold(width(&camera), f32::max);
+        let hint_w = self.actions.iter().map(|(_, h, _)| width(h)).fold(width(camera), f32::max);
         let right = self.actions.iter().map(|(l, _, _)| width(l)).fold(width(tr("Camera")), f32::max) + 14.0 + hint_w;
         let bank = width(&self.bank).max(width(&self.standing));
         let left = self.hands.iter().map(|(h, _)| width(h)).fold(bank, f32::max);
@@ -126,7 +127,7 @@ impl Hud {
                 text(p, key, -hint_w, y, false, color);
                 w + 14.0 + hint_w
             };
-            prompt(p, tr("Camera"), &camera, -ROW, dim);
+            prompt(p, tr("Camera"), camera, -ROW, dim);
             for (i, (label, key, cmd)) in self.actions.iter().rev().enumerate() {
                 let y = -(2.25 + i as f32) * ROW;
                 let w = prompt(p, label, key, y, bright);
