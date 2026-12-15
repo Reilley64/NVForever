@@ -84,3 +84,46 @@ regardless of timings. Keep the installed portable build as the fallback.
   No game data or profiles belong in the repository.
 
 Tooling tests (synthetic commands, no builds): `python3 -B -m unittest discover -s tools/htpc/tests -v`.
+
+## Linux runtime checks
+
+**Defaults.** Linux prefers 48 kHz stereo with a 2048-frame period, then tries
+the same device's default. Check `audio output: opened` for the stream format.
+Linux also syncs the save directory after replacement. A directory sync warning
+on stderr means the slot was replaced but durability is uncertain. FaceGen
+selects AVX2 when supported on x86-64 and batches half-float packing automatically.
+
+**Experiments.** Set one variable per launch, before Vulkan starts. Prefix the
+command only, for example `NVF_PRESENT_TIMING=1 ./nvforever`. Omit it and
+restart for the baseline. Repeat the same save and route with the same cache
+state, HDR, FSR and Gamescope settings. Check the run log, not just the flags.
+
+- **Mesa Anti-Lag:** `NVF_MESA_ANTI_LAG=1 ./nvforever.sh` requests the layer
+  only if both `ENABLE_LAYER_MESA_ANTI_LAG` and `DISABLE_LAYER_MESA_ANTI_LAG`
+  are unset. Only the [release script](../release/nvforever.sh) translates this
+  switch. Prefix the binary or GUI launcher with `ENABLE_LAYER_MESA_ANTI_LAG=1`
+  instead. Look for `AMD Anti-Lag (VK_AMD_anti_lag) available`. The request
+  leaves **Graphics > Latency reduction** unchanged. With frame generation off,
+  turn that setting on and verify `latency reduction: on (AMD Anti-Lag)`.
+  This also disables deferred present. Restore the setting after the test.
+- `NVF_PRESENT_TIMING=1`: check `present timing on` and nonzero sample counts
+  in `first_pixel_out interval_ns` under Gamescope. `present timing off` means
+  no further samples on that path. This measures presentation, not TV latency.
+- `NVF_HOST_IMAGE_COPY=1`: look for `RADV: first direct BC upload succeeded`.
+  Unsupported or failed direct copies fall back to staging.
+- `NVF_AUDIO_BUFFER_FRAMES=1024` or `512`: requests a shorter period, retrying
+  2048 on failure. Check underruns and listen for crackle during loads.
+- `NVF_AUDIO_SURROUND=1`: only for real HDMI 5.1 speakers. Verify
+  `PipeWire HDMI spatial PCM` and move past a mono effect to check rear channels.
+  LFE stays silent. Without a verified live map (`pw-dump`, `timeout`), expect stereo.
+- `NVF_ARCHIVE_TIMING=1`: compare `archive timing: play` with `loading`.
+  Worker read and decode times can overlap.
+- `NVF_STREAM_PACE=adaptive`: budgets streaming from recent non-streaming
+  update time and queue age. Check `stream pace summary: adaptive` on exit
+  and watch for late models or actors. Unset keeps the shared policy.
+- `NVF_READ_L3=1`: with CPU cache placement on auto, check `read pool L3:`
+  for worker affinity changes. Only read workers on a verified x86-64 pair
+  of 32 MiB L3 caches with suitable CPU masks qualify.
+- `NVF_MEMORY_PSI=log`: inspect `Linux memory PSI some` and `keep unused`.
+  `NVF_MEMORY_PSI=1` also shortens idle cache retention in steps when
+  sustained memory stalls coincide with low available RAM.
