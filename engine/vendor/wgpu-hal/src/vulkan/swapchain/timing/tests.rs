@@ -226,9 +226,54 @@ fn zero_output_and_different_clocks_do_not_invent_samples() {
     timing.record(STAGE_LOCAL, 2, stages(60));
     assert_eq!(timing.intervals.mean(), Some(30));
     assert_eq!(timing.delays.count, 0);
-    timing.record(SWAPCHAIN_LOCAL, 2, stages(80));
+    timing.record(SWAPCHAIN_LOCAL, 2, stages(80)); // wrong ID
+    timing.record(vk::TimeDomainKHR::CLOCK_MONOTONIC, 37, stages(90)); // wrong domain
+    assert_eq!(timing.delays.count, 0);
+    timing.record(SWAPCHAIN_LOCAL, 37, stages(100));
     assert_eq!(timing.intervals.count, 1);
-    assert_eq!(timing.delays.mean(), Some(75));
+    assert_eq!(timing.delays.mean(), Some(95));
+}
+
+#[test]
+fn stage_local_selection_keeps_output_intervals_but_never_compares_stages() {
+    unsafe extern "system" fn stage_only(
+        _: vk::Device,
+        _: vk::SwapchainKHR,
+        props: *mut SwapchainTimeDomainPropertiesEXT,
+        _: *mut u64,
+    ) -> vk::Result {
+        unsafe {
+            (*props).count = 1;
+            (*props).domains.write(STAGE_LOCAL);
+            (*props).ids.write(0);
+        }
+        vk::Result::SUCCESS
+    }
+    let functions = Functions {
+        domains: stage_only,
+        ..FUNCTIONS
+    };
+    let mut timing =
+        unsafe { functions.start(vk::Device::null(), vk::SwapchainKHR::null()) }.unwrap();
+    // A receipt can claim a common clock despite unrelated stage epochs.
+    for offset in [0, 16_666_875] {
+        timing.record(
+            SWAPCHAIN_LOCAL,
+            0,
+            [
+                PresentStageTimeEXT {
+                    stage: QUEUE_END,
+                    time: 1_000_000 + offset,
+                },
+                PresentStageTimeEXT {
+                    stage: FIRST_PIXEL_OUT,
+                    time: 24_854_956_476_715 + offset,
+                },
+            ],
+        );
+    }
+    assert_eq!(timing.intervals.mean(), Some(16_666_875));
+    assert_eq!(timing.delays.mean(), None);
 }
 
 #[test]
