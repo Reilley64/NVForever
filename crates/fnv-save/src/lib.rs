@@ -1178,7 +1178,9 @@ static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Write a save atomically; `keep_backup` keeps the file it replaces as `.bak`. The save
 /// never leaves its name: the backup is a second name for the old file (a hard link, or
 /// a copy where the file system has none), and the new file is renamed over the old, so
-/// a crash at any step leaves a whole save under the save's name.
+/// a crash at any step leaves a whole save under the save's name. On Linux, a failure to
+/// sync the directory after replacement warns on stderr but still returns success: a retry
+/// would back up the new save over the previous one.
 pub fn write(path: &Path, header: &SaveHeader, shot: &[u8], body: &[u8], keep_backup: bool) -> Result<(), SaveError> {
     fnv_install::guard_write(path, None)?;
     let head = serde_json::to_vec(header).map_err(|e| SaveError::Json(path.to_path_buf(), e))?;
@@ -1208,7 +1210,23 @@ pub fn write(path: &Path, header: &SaveHeader, shot: &[u8], body: &[u8], keep_ba
             fs::copy(path, &bak).map_err(io)?;
         }
     }
-    fs::rename(&tmp, path).map_err(io)
+    #[cfg(target_os = "linux")]
+    let result = replace_and_sync(&tmp, path, |dir| fs::File::open(dir)?.sync_all());
+    #[cfg(not(target_os = "linux"))]
+    let result = fs::rename(&tmp, path);
+    result.map_err(io)
+}
+
+/// Syncing the file alone does not flush its directory entry [documented: Linux fsync(2)].
+#[cfg(any(target_os = "linux", test))]
+fn replace_and_sync(tmp: &Path, path: &Path, sync_dir: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    fs::rename(tmp, path)?;
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if let Err(e) = sync_dir(dir) {
+        // Even a closed stderr must not turn the completed replacement into a failure.
+        let _ = writeln!(std::io::stderr(), "save: warning: {} replaced, but directory sync failed ({e}); durability after power loss uncertain", path.display());
+    }
+    Ok(())
 }
 
 fn check_size(path: &Path, section: &'static str, len: u64, limit: u64) -> Result<(), SaveError> {
@@ -1761,6 +1779,29 @@ mod tests {
         assert_eq!(read(&p).unwrap().body, b"2");
         assert_eq!(read(&p.with_extension("nvfsave.bak")).unwrap().body, b"1");
         assert!(!p.with_extension("nvfsave.tmp").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_directory_sync_is_not_a_failed_replacement() {
+        let d = dir("dir-sync");
+        let p = path_of(&d, QUICK_NAME).unwrap();
+        let tmp = p.with_extension("nvfsave.tmp");
+        write(&p, &header(), b"", b"1", true).unwrap();
+        assert!(replace_and_sync(&tmp, &p, |_| panic!("a failed rename must not sync")).is_err());
+        assert_eq!(read(&p).unwrap().body, b"1");
+
+        fs::write(&tmp, encode(&header(), b"", b"2")).unwrap();
+        let mut synced = false;
+        replace_and_sync(&tmp, &p, |parent| {
+            assert_eq!(parent, d);
+            assert_eq!(read(&p).unwrap().body, b"2", "sync follows the rename");
+            synced = true;
+            Err(std::io::Error::other("simulated directory sync failure"))
+        }).unwrap();
+        assert!(synced);
+        assert_eq!(read(&p).unwrap().body, b"2");
+        assert!(!tmp.exists());
         let _ = fs::remove_dir_all(&d);
     }
 
