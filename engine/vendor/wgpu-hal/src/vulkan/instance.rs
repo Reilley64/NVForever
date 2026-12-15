@@ -236,6 +236,10 @@ impl super::Instance {
 
         // VK_KHR_surface
         extensions.push(khr::surface::NAME);
+        #[cfg(target_os = "linux")]
+        if super::swapchain::timing::requested() {
+            extensions.push(khr::get_surface_capabilities2::NAME);
+        }
 
         // Platform-specific WSI extensions
         if cfg!(all(

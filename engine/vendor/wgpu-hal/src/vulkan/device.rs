@@ -905,7 +905,7 @@ impl super::Device {
     /// [`gpu_allocator`] will use for the allocation, and is subject to
     /// deteriorate if the logic in [`gpu_allocator`] changes.
     /// Checks the budget and returns the memory types permitted for allocation.
-    fn budgeted_resource_memory_type_bits(
+    pub(super) fn budgeted_resource_memory_type_bits(
         &self,
         location: gpu_allocator::MemoryLocation,
         requirements: &vk::MemoryRequirements,

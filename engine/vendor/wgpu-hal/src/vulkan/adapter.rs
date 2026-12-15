@@ -3026,6 +3026,10 @@ impl super::Adapter {
         );
 
         let device = super::Device {
+            #[cfg(target_os = "linux")]
+            host_copy: None,
+            #[cfg(target_os = "linux")]
+            present_timing: None,
             shared,
             mem_allocator: Mutex::new(mem_allocator),
             desc_allocator: Mutex::new(desc_allocator),
@@ -3087,6 +3091,31 @@ impl super::Adapter {
             .queue_create_infos(&family_infos)
             .enabled_extension_names(&str_pointers);
         let info = enabled_phd_features.add_to_device_create(pre_info);
+        #[cfg(target_os = "linux")]
+        let (raw_device, host_copy, present_timing) = {
+            profiling::scope!("vkCreateDevice");
+            let mut host_copy = None;
+            let (raw, timing) = unsafe {
+                super::swapchain::timing::create_device(
+                    self,
+                    &self.phd_capabilities.supported_extensions,
+                    &mut enabled_extensions,
+                    info,
+                    |info, extensions| {
+                        if let Some(raw) = self.try_open_host_copy(info, extensions, features) {
+                            extensions.push(ext::host_image_copy::NAME);
+                            host_copy =
+                                Some(ext::host_image_copy::Device::new(&self.instance.raw, &raw));
+                            return Ok(raw);
+                        }
+                        self.instance.raw.create_device(self.raw, info, None)
+                    },
+                )
+                .map_err(map_err)?
+            };
+            (raw, host_copy, timing)
+        };
+        #[cfg(not(target_os = "linux"))]
         let raw_device = {
             profiling::scope!("vkCreateDevice");
             unsafe {
@@ -3107,7 +3136,7 @@ impl super::Adapter {
             }
         }
 
-        unsafe {
+        let opened = unsafe {
             self.device_from_raw(
                 raw_device,
                 None,
@@ -3118,7 +3147,14 @@ impl super::Adapter {
                 family_info.queue_family_index,
                 0,
             )
-        }
+        };
+        #[cfg(target_os = "linux")]
+        let opened = opened.map(|mut opened| {
+            opened.device.host_copy = host_copy;
+            opened.device.present_timing = present_timing;
+            opened
+        });
+        opened
     }
 }
 

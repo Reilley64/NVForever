@@ -184,12 +184,29 @@ impl RenderAsset for GpuImage {
             // reuse previous texture
             prev.texture.clone()
         } else if let Some(ref data) = image.data {
-            render_device.create_texture_with_data(
-                render_queue,
-                &image.texture_descriptor,
-                image.data_order,
-                data,
-            )
+            let staged = || {
+                render_device.create_texture_with_data(
+                    render_queue,
+                    &image.texture_descriptor,
+                    image.data_order,
+                    data,
+                )
+            };
+            #[cfg(all(target_os = "linux", feature = "raw_vulkan_init"))]
+            let direct = if previous_asset.is_none()
+                && image.asset_usage == RenderAssetUsages::RENDER_WORLD
+                && !image.copy_on_resize
+                && image.texture_view_descriptor.is_none()
+                && image.texture_descriptor.format.is_bcn()
+                && wgpu::hal::vulkan::Device::host_image_copy_requested()
+            {
+                upload_bc(render_device, &image.texture_descriptor, data)
+            } else {
+                None
+            };
+            #[cfg(not(all(target_os = "linux", feature = "raw_vulkan_init")))]
+            let direct: Option<Texture> = None;
+            direct.unwrap_or_else(staged)
         } else {
             let new_texture = render_device.create_texture(&image.texture_descriptor);
             if image.copy_on_resize {
@@ -264,6 +281,28 @@ impl RenderAsset for GpuImage {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "raw_vulkan_init"))]
+fn upload_bc(
+    device: &RenderDevice,
+    desc: &wgpu::TextureDescriptor<'_>,
+    data: &[u8],
+) -> Option<Texture> {
+    use wgpu::hal::api::Vulkan;
+
+    let limit = device.limits().max_texture_dimension_2d;
+    if desc.size.width.max(desc.size.height) > limit {
+        return None;
+    }
+    let device = device.wgpu_device();
+    // SAFETY: borrow this device only for creation. The HAL checks the exact
+    // descriptor and payload, initializes every mip and returns its actual
+    // layout. Transfer sole ownership back to the same device, after dropping
+    // the HAL guard. No host writes are made after publication.
+    let (raw, state) = unsafe { device.as_hal::<Vulkan>()?.try_upload_bc(desc, data)? };
+    let texture = unsafe { device.create_texture_from_hal::<Vulkan>(raw, desc, state) };
+    Some(Texture::from(texture))
+}
+
 impl GpuImage {
     /// Returns the aspect ratio (width / height) of a 2D image.
     #[inline]
@@ -300,6 +339,89 @@ impl GpuImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "linux", feature = "raw_vulkan_init"))]
+    #[test]
+    #[ignore = "requires RADV and NVF_HOST_IMAGE_COPY=1"]
+    fn host_bc_round_trip_all_mips() {
+        use bevy_tasks::block_on;
+
+        let instance = wgpu::Instance::default();
+        let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::TEXTURE_COMPRESSION_BC,
+            ..Default::default()
+        }))
+        .unwrap();
+        let render = RenderDevice::from(device.clone());
+        for format in [
+            TextureFormat::Bc1RgbaUnormSrgb,
+            TextureFormat::Bc5RgSnorm,
+            TextureFormat::Bc7RgbaUnorm,
+        ] {
+            // 12x8, 6x4, 3x2, 1x1: 6+2+1+1 blocks, five padded readback rows.
+            let desc = wgpu::TextureDescriptor {
+                label: None,
+                size: Extent3d {
+                    width: 12,
+                    height: 8,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 4,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: TextureUsages::TEXTURE_BINDING
+                    | TextureUsages::COPY_SRC
+                    | TextureUsages::COPY_DST,
+                view_formats: &[],
+            };
+            let block = format.block_copy_size(None).unwrap() as usize;
+            let bytes: Vec<_> = (0..10 * block).map(|i| i as u8).collect();
+            let texture = upload_bc(&render, &desc, &bytes).expect("host path must not fall back");
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 5 * 256,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            for (mip, row) in [0, 2, 3, 4].into_iter().enumerate() {
+                let mut source = texture.as_image_copy();
+                source.mip_level = mip as u32;
+                encoder.copy_texture_to_buffer(
+                    source,
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buffer,
+                        layout: TexelCopyBufferLayout {
+                            offset: row * 256,
+                            bytes_per_row: Some(256),
+                            rows_per_image: None,
+                        },
+                    },
+                    desc.mip_level_size(mip as u32)
+                        .unwrap()
+                        .physical_size(format),
+                );
+            }
+            queue.submit([encoder.finish()]);
+            buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let mapped = buffer.slice(..).get_mapped_range().unwrap();
+            let mut offset = 0;
+            for (row, blocks) in [3, 3, 2, 1, 1].into_iter().enumerate() {
+                let len = blocks * block;
+                assert_eq!(
+                    &mapped[row * 256..][..len],
+                    &bytes[offset..][..len],
+                    "{format:?} row {row}"
+                );
+                offset += len;
+            }
+        }
+    }
 
     #[test]
     fn sampler_cache_key_ignores_label_and_tracks_all_fields() {
