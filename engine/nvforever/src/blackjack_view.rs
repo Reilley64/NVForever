@@ -541,6 +541,7 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
         // The world's light, and a lamp over the felt (as roulette's).
         let centre = player_spot.lerp(dealer_spot, 0.5);
         let lamp = crate::roulette_view::table_lamp(commands, nvf_play::space::to_bevy(a.transform_point3(centre).to_array()));
+        drawn.entities = vec![holder, lamp];
         if let Some(w) = world.filter(|w| w.immersive) {
             drawn.stage = TableStage::fitted(a, player_spot, dealer_spot);
             drawn.stage.table = Some(w.reference);
@@ -556,8 +557,20 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
                 light.shadow_map_near_z = 5.0;
                 light.shadow_depth_bias = 0.18;
             });
+            // At head height the overhead cone ends before the dealer. Bounce
+            // a little warm light across the counter, clear of the felt.
+            let bounce = drawn.stage.player + Vec3::Y * 59.0 + drawn.stage.right * 15.0;
+            let face = drawn.stage.dealer + drawn.stage.forward * (17.0 * drawn.stage.scale) + Vec3::Y * 51.0;
+            let fill = SpotLight {
+                color: Color::srgb(1.0, 0.88, 0.73),
+                intensity: crate::lights::lumens(0.38, crate::sky::light_unit()),
+                range: 148.0,
+                inner_angle: 0.30,
+                outer_angle: 0.54,
+                ..default()
+            };
+            drawn.entities.push(commands.spawn((Name::new("Blackjack counter fill"), fill, Transform::from_translation(bounce).looking_at(face, Vec3::Y))).id());
         }
-        drawn.entities = vec![holder, lamp];
         commands.insert_resource(BlackjackView { image: None });
         info!("blackjack view: the table built at the world's for {} ({table_path}, {shapes_total} shapes)", s.def.name);
         return true;
