@@ -17,7 +17,8 @@ const LOG: &str = "nvforever::present_timing";
 const EXT: &CStr = c"VK_EXT_present_timing";
 const KHR_ID2: &CStr = c"VK_KHR_present_id2";
 const SLOTS: u64 = 32;
-const BATCH: usize = 4;
+// Mesa 26.2 can discard unread completions on INCOMPLETE (Mesa f96869b1).
+const BATCH: usize = SLOTS as usize;
 const STAGES: u32 = QUEUE_END | FIRST_PIXEL_OUT;
 
 pub(in crate::vulkan) fn requested() -> bool {
@@ -198,6 +199,7 @@ impl Functions {
         log::info!(target: LOG, "present timing on: {swapchain:?}, clock {:?}, id {}", domains[index], ids[index]);
         Some(Timing {
             past: self.past,
+            collecting: true,
             domain_id: ids[index],
             issued: 0,
             received: 0,
@@ -213,28 +215,32 @@ pub(super) unsafe fn create_swapchain(
     gpu: vk::PhysicalDevice,
     device: vk::Device,
     mut info: vk::SwapchainCreateInfoKHR<'_>,
+    release_old: impl FnOnce(),
     create: impl Fn(&vk::SwapchainCreateInfoKHR<'_>) -> Result<vk::SwapchainKHR, vk::Result>,
+    destroy: impl FnOnce(vk::SwapchainKHR),
 ) -> (Result<vk::SwapchainKHR, vk::Result>, Option<Timing>) {
     if let Some(f) = functions {
         if unsafe { f.supports_surface(gpu, info.surface) } {
             match create(&info.flags(info.flags | TIMING | ID2)) {
                 Ok(raw) => {
-                    let timing = unsafe { f.start(device, raw) };
-                    if timing.is_none() {
-                        log::info!(target: LOG, "present timing off: clock or results queue unavailable");
+                    if let Some(timing) = unsafe { f.start(device, raw) } {
+                        return (Ok(raw), Some(timing));
                     }
-                    return (Ok(raw), timing);
+                    // Without a valid domain we cannot even send a zero-query
+                    // timing node. No images have been acquired from raw yet.
+                    destroy(raw);
                 }
                 Err(
                     vk::Result::ERROR_INITIALIZATION_FAILED | vk::Result::ERROR_FEATURE_NOT_PRESENT,
-                ) => {
-                    // Even a failed create retires oldSwapchain (Vulkan WSI).
-                    info.old_swapchain = vk::SwapchainKHR::null();
-                }
+                ) => {}
                 Err(e) => return (Err(e), None),
             }
+            // Even a failed create retires oldSwapchain. Release its native
+            // window association before retrying with a null handle (Vulkan WSI).
+            release_old();
+            info.old_swapchain = vk::SwapchainKHR::null();
         }
-        log::info!(target: LOG, "present timing off: surface or swapchain unsupported");
+        log::info!(target: LOG, "present timing off: surface, swapchain, clock or results queue unavailable");
     }
     (create(&info), None)
 }
@@ -269,6 +275,7 @@ impl Stats {
 
 pub(super) struct Timing {
     past: GetPast,
+    collecting: bool,
     domain_id: u64,
     issued: u64,
     received: u64,
@@ -362,27 +369,36 @@ pub(super) unsafe fn present(
     submit: impl FnOnce(&vk::PresentInfoKHR<'_>) -> Result<bool, vk::Result>,
 ) -> Result<bool, vk::Result> {
     let Some(t) = state else { return submit(&info) };
-    if !unsafe { t.poll(device, raw) } || t.issued - t.received >= SLOTS || t.issued == u64::MAX {
-        // No free slot would make vkQueuePresentKHR itself fail. Stop sampling
-        // until reconfiguration rather than waiting for the presentation engine.
+    if t.collecting
+        && (!unsafe { t.poll(device, raw) }
+            || t.issued - t.received >= SLOTS
+            || t.issued == u64::MAX)
+    {
         log::warn!(target: LOG, "present timing off: results unavailable or queue saturated");
-        *state = None;
-        return submit(&info);
+        t.collecting = false;
     }
-    t.issued += 1;
-    let mut id = PresentId2KHR {
-        s_type: vk::StructureType::from_raw(1000479001),
-        next: ptr::null(),
-        count: 1,
-        ids: &t.issued,
+    let mut id;
+    let info = if t.collecting {
+        t.issued += 1;
+        id = PresentId2KHR {
+            s_type: vk::StructureType::from_raw(1000479001),
+            next: ptr::null(),
+            count: 1,
+            ids: &t.issued,
+        };
+        info.push_next(&mut id)
+    } else {
+        info
     };
+    // Mesa 26.2 wsi_common.c expects this node on an EXT swapchain when
+    // GOOGLE_display_timing is enabled too. Zero queries reserve no slots.
     let request = PresentTimingInfoEXT {
         s_type: vk::StructureType::from_raw(1000208004),
         next: ptr::null(),
         flags: 0,
         target_time: 0,
         domain_id: t.domain_id,
-        stages: STAGES,
+        stages: if t.collecting { STAGES } else { 0 },
         target_stage: 0,
     };
     let mut timings = PresentTimingsInfoEXT {
@@ -391,10 +407,10 @@ pub(super) unsafe fn present(
         count: 1,
         timings: &request,
     };
-    let result = submit(&info.push_next(&mut id).push_next(&mut timings));
+    let result = submit(&info.push_next(&mut timings));
     if result.is_err() {
         // Never retry a present: even QUEUE_FULL enqueues the semaphore waits.
-        *state = None;
+        t.collecting = false;
     }
     result
 }

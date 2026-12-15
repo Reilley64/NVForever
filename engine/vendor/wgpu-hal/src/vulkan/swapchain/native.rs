@@ -291,10 +291,12 @@ impl Surface for NativeSurface {
                 device.shared.physical_device,
                 device.shared.raw.handle(),
                 info,
+                || drop(provided_old_swapchain),
                 |info| {
                     profiling::scope!("vkCreateSwapchainKHR");
                     functor.create_swapchain(info, None)
                 },
+                |raw| functor.destroy_swapchain(raw, None),
             )
         };
         #[cfg(not(target_os = "linux"))]
