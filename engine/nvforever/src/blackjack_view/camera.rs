@@ -9,6 +9,8 @@ use fnv_game::blackjack::Seat;
 #[derive(Resource, Default, Clone, Copy)]
 pub struct TableStage {
     pub active: bool,
+    /// The table actually fitted, not a coincident furniture marker.
+    pub table: Option<fnv_sim::FormId>,
     /// First card centres in Bevy world space. The dealer's is the face-down spot.
     pub player: Vec3,
     pub dealer: Vec3,
@@ -27,7 +29,7 @@ impl TableStage {
         let right = forward.cross(Vec3::Y);
         let scale = a.matrix3.x_axis.length();
         info!("blackjack stage: player={player:?} dealer={dealer:?} forward={forward:?} right={right:?} scale={scale:.4}");
-        Self { active: true, player, dealer, right, forward, scale, eye: Vec3::ZERO }
+        Self { active: true, table: None, player, dealer, right, forward, scale, eye: Vec3::ZERO }
     }
 
     fn offset(&self, right: f32, forward: f32, up: f32) -> Vec3 {

@@ -243,6 +243,7 @@ type InWorld<'w, 's> = (
 /// The world's table the menu's stands on: the world root, the reference's place (game
 /// space), its model's bounds, the player in its model space, and what to hide.
 struct WorldTable {
+    reference: fnv_sim::FormId,
     root: Entity,
     place: Affine3A,
     bounds: (Vec3, Vec3),
@@ -354,12 +355,20 @@ fn show(
     if drawn.entities.is_empty() {
         // At the table in the world: fitted onto it, as roulette's (`roulette_view::fit`).
         let world = s.table_ref.zip(sim.as_deref()).zip(play.as_deref()).zip(world_root.single().ok()).and_then(|(((t, sim), play), root)| {
+            // A gambler furniture marker can sit just in front of the actual
+            // activator and shares its name, but has stool-sized bounds.
+            let twins = nvf_play::roulette::table_twins(sim, Some(play), t, "blackjack");
+            let t = if immersive {
+                twins.iter().copied().find(|r| sim.base_of(r.0).and_then(|b| sim.forms.sig(b)) == Some(*b"ACTI")).unwrap_or(t)
+            } else {
+                t
+            };
             let place = crate::roulette_view::ref_place(sim, t)?;
             let base = sim.world.peek(t).map(|r| r.base).or_else(|| sim.base_of(t.0))?;
             let path = nvf_play::dropped::model_path(&play.0, base, 0)?;
             let bounds = models.model(&format!("meshes\\{}", path.trim_start_matches("meshes\\").trim_start_matches("Meshes\\")))?.bounds?;
             let player = sim.world.peek(fnv_sim::FormId::PLAYER_REF).map(|p| Vec3::from(p.pos))?;
-            let mut hide = nvf_play::roulette::table_twins(sim, Some(play), t, "blackjack");
+            let mut hide = twins;
             if immersive {
                 // Keep this table as the base, but not duplicate table references.
                 hide.retain(|r| *r != t);
@@ -382,7 +391,7 @@ fn show(
                 }
             }
             info!("blackjack view: at {t} ({path}); {} things at the table hidden: {hide:?}", hide.len());
-            Some(WorldTable { root, place, bounds, player: inverse.transform_point3(player), hide, immersive })
+            Some(WorldTable { reference: t, root, place, bounds, player: inverse.transform_point3(player), hide, immersive })
         });
         if !build(&mut commands, s, &mut models, &window, &mut drawn, world.as_ref()) {
             return;
@@ -532,8 +541,9 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
         // The world's light, and a lamp over the felt (as roulette's).
         let centre = player_spot.lerp(dealer_spot, 0.5);
         let lamp = crate::roulette_view::table_lamp(commands, nvf_play::space::to_bevy(a.transform_point3(centre).to_array()));
-        if world.is_some_and(|w| w.immersive) {
+        if let Some(w) = world.filter(|w| w.immersive) {
             drawn.stage = TableStage::fitted(a, player_spot, dealer_spot);
+            drawn.stage.table = Some(w.reference);
             let root = commands.spawn((Transform::default(), Visibility::Inherited, ChildOf(holder))).id();
             drawn.wager = Some(wagers::Wager { change: Chips { root, count: None }, placed: None });
             // A slightly off-axis key gives the chips, hands and dealer a shadow

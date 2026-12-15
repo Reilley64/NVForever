@@ -7,7 +7,8 @@ env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "3:5", NVF_PLA
 args = ["--cell", "Gomorrah01", "--play", "--no-voice", "--no-messages", "--pos=3004,2751,6376", "--heading", "0", "--pitch=-12"]
 run_seconds = 40
 expect = [
-  "blackjack: at the table 0x001711A6 in the world",
+  "blackjack: at the table 0x001711A3 in the world",
+  "blackjack view: at 0x001711A6 (",
   "blackjack: immersive mode=first focus=normal",
   "blackjack stage: shoulder=false shot=Wide",
   "blackjack stage: shoulder=true shot=Wide",
