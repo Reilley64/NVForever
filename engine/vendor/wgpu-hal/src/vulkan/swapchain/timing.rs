@@ -200,6 +200,7 @@ impl Functions {
         Some(Timing {
             past: self.past,
             collecting: true,
+            domain: domains[index],
             domain_id: ids[index],
             issued: 0,
             received: 0,
@@ -276,6 +277,7 @@ impl Stats {
 pub(super) struct Timing {
     past: GetPast,
     collecting: bool,
+    domain: vk::TimeDomainKHR,
     domain_id: u64,
     issued: u64,
     received: u64,
@@ -355,7 +357,14 @@ impl Timing {
             }
         }
         self.previous = Some((domain, id, output));
-        if common_clock(domain) && end != 0 && output >= end {
+        // VkPastPresentationTimingEXT can report a fallback clock. Require the
+        // exact common clock selected on this swapchain before comparing stages:
+        // a stage-local selection gives no shared epoch, even if the report claims one.
+        if common_clock(self.domain)
+            && (domain, id) == (self.domain, self.domain_id)
+            && end != 0
+            && output >= end
+        {
             self.delays.add(output - end);
         }
     }
