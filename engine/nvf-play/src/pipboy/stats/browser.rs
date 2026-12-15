@@ -58,32 +58,33 @@ impl Browser {
     }
 }
 
-/// On the shared shell, so both native and XML Perks pages have the button.
-pub(crate) fn browser_button(p: &mut ChildSpawnerCommands, c: &mut Ctx) {
-    let hint = crate::pad::hint(&[KeyCode::KeyP], crate::pad::MenuAt { code: Some(fnv_game::game::menus::STATS), tab: 3 });
-    let text = format!("Perk Browser {hint}");
-    let w = c.width(2, &text) + 24.0;
-    let h = c.line_height(2) + 14.0;
-    p.spawn((at(frame::MAIN.max.x - w, LIST_Y, w, h), GlobalZIndex(10))).with_children(|q| {
-        let r = Rect::new(0.0, 0.0, w, h);
-        c.boxed(q, r, amber(LINE), None);
-        c.text(q, 2, &text, 12.0, box_text_top(c, 0.0, h), Align::Left, c.bright());
-        spot(q, r, Spot::Browse);
+/// Like General's switch, name the other list and put its key to the right.
+pub(crate) fn browser_button(p: &mut ChildSpawnerCommands, c: &mut Ctx, browsing: bool) {
+    let (name, tab) = if browsing { ("Owned Perks", crate::pad::STATS_PERK_BROWSER) } else { ("Perk Browser", 3) };
+    action(p, c, name, tab, Spot::Browse);
+}
+
+fn action(p: &mut ChildSpawnerCommands, c: &mut Ctx, name: &str, tab: usize, button: Spot) {
+    let tag = button == Spot::Tag;
+    let key = if tag { KeyCode::KeyT } else { KeyCode::KeyP };
+    let hint = crate::pad::hint(&[key], crate::pad::MenuAt { code: Some(fnv_game::game::menus::STATS), tab });
+    let size = text_box(c, name, HINT_HORBUF, HINT_VERBUF);
+    let mut pos = GENERAL + GENERAL_SWITCH;
+    if tag {
+        pos.y += size.y;
+    }
+    p.spawn((at(pos.x - size.x, pos.y, size.x, size.y), GlobalZIndex(10))).with_children(|q| {
+        let y = box_text_top(c, 0.0, size.y);
+        c.text(q, 2, name, size.x - HINT_HORBUF / 2.0, y, Align::Right, c.bright());
+        let w = c.text(q, 2, &hint, size.x + HINT_KEY_GAP, y, Align::Left, c.bright());
+        spot(q, Rect::new(0.0, 0.0, size.x + HINT_KEY_GAP + w, size.y), button);
     });
 }
 
 pub(super) fn draw(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &mut StatsView, s: &Snapshot) {
-    let at = crate::pad::MenuAt { code: Some(fnv_game::game::menus::STATS), tab: crate::pad::STATS_PERK_BROWSER };
-    let back = format!("Back {}", crate::pad::hint(&[KeyCode::Escape], at));
-    frame::heading_named(p, c, "Perk Browser", &back, 12.0);
-    let right = frame::MAIN.max.x;
-    let back_left = right - c.width(4, &back) - 25.0;
-    spot(p, Rect::new(back_left, 15.0, right, 80.0), Spot::Browse);
     if let Some(row) = s.perks.get(v.selected[3]) {
         let label = if row.value.is_some() { "Untag" } else { "Tag" };
-        let text = format!("{label} {}", crate::pad::hint(&[KeyCode::KeyT], at));
-        let w = c.text(p, 2, &text, right, LIST_Y, Align::Right, c.bright());
-        spot(p, Rect::new(right - w - 8.0, LIST_Y, right + 8.0, LIST_Y + c.line_height(2)), Spot::Tag);
+        action(p, c, label, crate::pad::STATS_PERK_BROWSER, Spot::Tag);
     } else {
         c.text(p, 2, "No perks available", LIST_X, LIST_Y, Align::Left, c.bright());
     }

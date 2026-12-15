@@ -1179,7 +1179,7 @@ pub(crate) fn close_keys(
     // Esc goes back from the repair list (`repair`) and the mod menu (`item_mod`), Tab
     // still puts the Pip-Boy away.
     // Tab on the live Pip-Boy makes it the full one (`glance::update`), it does not close it.
-    if (keys.just_pressed(Tab) && !pip.live) || (keys.just_pressed(Escape) && !pip.perk_browser && !repair.is_open() && !modding.is_open()) {
+    if (keys.just_pressed(Tab) && !pip.live) || (keys.just_pressed(Escape) && !repair.is_open() && !modding.is_open()) {
         menu.write(crate::menu::MenuInput(crate::menu::model::Command::Close));
     }
 }

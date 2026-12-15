@@ -600,7 +600,7 @@ pub fn hover_boxes(mut pip: ResMut<PipBoy>, mut boxes: Query<(&TabHoverBox, &mut
     }
 }
 
-type ShownFrame = (Page, usize, Frame, bool, bool, u32, Option<crate::pad::Labels>);
+type ShownFrame = (Page, usize, Frame, bool, bool, u32, Option<(bool, crate::pad::Labels)>);
 
 /// Rebuild the frame (and with it every page's body) when the Pip-Boy's page or tab
 /// changed, or it came up, or a page went over to its tiles or back, or the screen
@@ -655,8 +655,8 @@ pub fn draw(
     } else {
         false
     };
-    let owned_perks = pip.page == Page::Stats && pip.tab() == 3 && !pip.perk_browser;
-    let want = pip.shown().then(|| (pip.page, pip.tab(), pip.frame, tiled, lifted, crate::cjk_font::revision(), owned_perks.then(crate::pad::labels)));
+    let perks = (pip.page == Page::Stats && pip.tab() == 3).then(|| (pip.perk_browser, crate::pad::labels()));
+    let want = pip.shown().then(|| (pip.page, pip.tab(), pip.frame, tiled, lifted, crate::cjk_font::revision(), perks));
     if want == *shown && (want.is_none() || !roots.is_empty()) {
         return;
     }
@@ -679,8 +679,8 @@ pub fn draw(
         if !tiled {
             hand_built_page(r, &mut c, page, tab);
         }
-        if owned_perks {
-            super::stats::browser_button(r, &mut c);
+        if let Some((browsing, _)) = perks {
+            super::stats::browser_button(r, &mut c, browsing);
         }
     });
 }

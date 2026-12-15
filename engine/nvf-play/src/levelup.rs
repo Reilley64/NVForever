@@ -280,6 +280,7 @@ fn input(
     mut wheel: MessageReader<MouseWheel>,
     rows: Query<(Ref<PointerState>, &Row)>,
     mouse: crate::pad::ActionButtons<MouseButton>,
+    mut perk_scroll: crate::pad::PerkScroll,
     parts: Query<(&PointerState, &Part), Changed<PointerState>>,
     console: Res<crate::console::Console>,
     script: Option<ResMut<ScriptState>>,
@@ -302,6 +303,10 @@ fn input(
         ops.push((op, "test aid NVF_PLAY_TEST_LEVELUP"));
     }
     let live = st.open.is_some() && !st.answered && !console.open;
+    let steps = perk_scroll.steps(live && st.open.as_ref().is_some_and(|m| m.page == Page::Perks), chargen::draw::LINE_PITCH);
+    if steps != 0 {
+        ops.push((Op::ScrollText(steps), "right stick"));
+    }
     let mut hover = None;
     if live {
         let page = st.open.as_ref().map_or(1, |m| m.visible() as i32);

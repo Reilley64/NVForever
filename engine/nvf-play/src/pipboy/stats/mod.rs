@@ -20,6 +20,7 @@
 //!   RadAway (A) uses the carried item without leaving RAD; Rad-X is not built.
 //! - **S.P.E.C.I.A.L., Skills, Perks**: a list at the left (nine rows at once, a scroll bar
 //!   when longer), the selected row's picture and description at the right.
+//!   On Perks, P (controller X) switches lists and the right stick scrolls the description.
 //! - **General**: the Reputation list (the file's first mode) or the General list of
 //!   statistics with the karma's picture; R or the button at the top right switches.
 //! - **Keys** [design]: Up/Down (W/S) select in a list, the arrows choose CND, RAD, EFF
@@ -441,6 +442,7 @@ pub struct Input<'w, 's> {
     tiles: Option<Res<'w, crate::tiles::stats_menu::StatsTiles>>,
     taken: Option<Res<'w, super::KeysTaken>>,
     sticks: Option<Res<'w, crate::pad::StickButtons>>,
+    perk_scroll: crate::pad::PerkScroll<'w, 's>,
 }
 
 /// What [`prepare`] keeps between frames.
@@ -501,8 +503,7 @@ pub fn prepare(
     };
     let request = view.bypass_change_detection().browser_request.take();
     if pip.open() && pip.page == Page::Stats && pip.tab() == 3 && !held {
-        let key = if pip.perk_browser { KeyCode::Escape } else { KeyCode::KeyP };
-        if request == Some(Spot::Browse) || (mem.page == Some((pip.tab(), pip.frame)) && input.keys.just_pressed(key)) {
+        if request == Some(Spot::Browse) || (mem.page == Some((pip.tab(), pip.frame)) && input.keys.just_pressed(KeyCode::KeyP)) {
             pip.perk_browser = !pip.perk_browser;
         }
     }
@@ -515,6 +516,7 @@ pub fn prepare(
         }
     }
     if !pip.shown() || pip.page != Page::Stats {
+        input.perk_scroll.steps(false, DESC_STEP);
         input.wheel.clear();
         mem.page = None;
         mem.weapons = None;
@@ -560,6 +562,10 @@ pub fn prepare(
     // A box over the page owns the keys and the wheel, also in the frame it closes in (`held`;
     // with the tiles, `crate::tiles::stats_menu::StatsTiles::modal` holds through that frame).
     let tiles = input.tiles.as_deref();
+    let steps = input.perk_scroll.steps(pip.open() && !held && !new && tab == 3, DESC_STEP);
+    if steps != 0 {
+        change(&mut view, |v| v.scroll_desc(steps));
+    }
     if pip.open() && !held {
         let mut ask = None;
         // [design] A press that opened the page or changed its tab or frame this frame
@@ -775,13 +781,10 @@ pub fn draw(
             Card::new(AP.0, AP.1, built_in_label("sStatsAP"), value(snap.ap)),
             Card::new(XP.0, XP.1, built_in_label("sStatsXP"), snap.xp_percent.map_or_else(|| value(snap.xp), |p| format!("{p:.0}%"))),
         ];
-        if v.browsing {
-            browser::draw(p, &mut c, v, snap);
-            return;
-        }
         frame::heading(p, &mut c, Page::Stats.title(), &cards);
         match tab {
             0 => status(p, &mut c, v, snap),
+            3 if v.browsing => browser::draw(p, &mut c, v, snap),
             4 => general(p, &mut c, v, snap),
             t => listed(p, &mut c, v, snap, t),
         }

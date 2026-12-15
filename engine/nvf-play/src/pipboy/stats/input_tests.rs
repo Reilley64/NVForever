@@ -59,7 +59,41 @@ fn input_app(status: usize, tab: usize) -> App {
 }
 
 #[test]
-fn perk_browser_is_perks_only_and_back_keeps_the_owned_tab_open() {
+fn right_stick_scrolls_only_the_perk_description_in_both_views() {
+    use crate::bindings::{Bindings, InputDevice};
+    for browser in [false, true] {
+        let mut app = input_app(0, 3);
+        app.init_resource::<Bindings>().init_resource::<Time<Real>>();
+        app.world_mut().resource_mut::<Bindings>().device = InputDevice::Controller;
+        app.world_mut().resource_mut::<PipBoy>().perk_browser = browser;
+        let pad = app.world_mut().spawn(Gamepad::default()).id();
+        app.update();
+        let mut v = app.world_mut().resource_mut::<StatsView>();
+        v.lens[3] = 114;
+        v.select(3, 25);
+        v.set_desc_bound(12);
+        let position = (v.selected[3], v.top[3]);
+        let mut tilt = |y, frames| {
+            app.world_mut().get_mut::<Gamepad>(pad).unwrap().analog_mut().set(GamepadAxis::RightStickY, y);
+            for _ in 0..frames {
+                app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_millis(16));
+                app.update();
+            }
+            let view = app.world().resource::<StatsView>();
+            assert_eq!((view.selected[3], view.top[3]), position);
+            view.desc
+        };
+        assert_eq!(tilt(-0.05, 30), 0);
+        let down = tilt(-1.0, 15);
+        assert!(down > 0 && down < 12, "browser={browser}: after 240 ms down, offset {down}");
+        assert_eq!(tilt(0.0, 20), down);
+        assert_eq!(tilt(-1.0, 120), 12);
+        assert_eq!(tilt(1.0, 120), 0);
+    }
+}
+
+#[test]
+fn perk_switch_is_perks_only_and_back_closes_the_pipboy() {
     let press = |app: &mut App, k| {
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(k);
         app.update();
@@ -80,11 +114,15 @@ fn perk_browser_is_perks_only_and_back_keeps_the_owned_tab_open() {
     press(&mut app, KeyCode::KeyP);
     assert!(app.world().resource::<PipBoy>().perk_browser);
     assert_eq!(app.world().resource::<PipBoy>().tab(), 3);
-    press(&mut app, KeyCode::Escape);
-    let pip = app.world().resource::<PipBoy>();
-    assert!(!pip.perk_browser);
-    assert_eq!(pip.tab(), 3);
+    press(&mut app, KeyCode::KeyP);
+    assert!(!app.world().resource::<PipBoy>().perk_browser);
+    assert_eq!(app.world().resource::<PipBoy>().tab(), 3);
+    press(&mut app, KeyCode::KeyP);
+    assert!(app.world().resource::<PipBoy>().perk_browser);
     assert!(app.world().resource::<Messages<crate::menu::MenuInput>>().is_empty());
+    press(&mut app, KeyCode::Escape);
+    let mut commands = app.world_mut().resource_mut::<Messages<crate::menu::MenuInput>>();
+    assert_eq!(commands.drain().map(|m| m.0).collect::<Vec<_>>(), vec![crate::menu::model::Command::Close]);
 }
 
 #[test]
