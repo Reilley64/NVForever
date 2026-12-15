@@ -526,6 +526,9 @@ impl ReadAhead {
 /// start enabled: (reference, base, creature).
 fn placed_actors<'a>(world: &WorldData, refs: impl Iterator<Item = &'a u32>) -> CellActors {
     refs.filter_map(|&r| {
+        if crate::world::experiment('a') && !matches!(&fnv_world::fields::winner(world.lo, r)?.1.header.sig, b"ACHR" | b"ACRE") {
+            return None;
+        }
         let p = world.index.placement(world.lo, world.schema, r).filter(|p| !p.deleted() && world.enabled(p, 0))?;
         let b = p.base.and_then(|b| base_object(world.lo, world.schema, b)).filter(|b| matches!(&b.sig, b"NPC_" | b"CREA"))?;
         Some((r, b.form_id, &b.sig == b"CREA"))
@@ -694,6 +697,9 @@ pub fn read_ahead(
     // Through the queue once at most: a part still being read goes to the back.
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
     let mut left = ahead.jobs.len();
+    if !unseen && crate::world::experiment('q') {
+        left = left.min(3);
+    }
     while left > 0 && t0.elapsed() < budget {
         left -= 1;
         let Some(job) = ahead.jobs.pop_front() else { break };

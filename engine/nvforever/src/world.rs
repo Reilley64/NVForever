@@ -493,6 +493,15 @@ pub fn setup_root(mut commands: Commands) {
     commands.spawn((Name::new("Staged world"), StagedRoot, PlaceRoot { slot: Slot::A }, game_to_bevy(), Visibility::default(), ChildOf(parent)));
 }
 
+pub(crate) fn experiment(flag: char) -> bool {
+    static FLAGS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FLAGS.get_or_init(|| {
+        let s = std::env::var("NVF_TEST_CROSS").unwrap_or_default();
+        info!("[DEBUG-cross] flags={s}");
+        s
+    }).contains(flag)
+}
+
 /// [`stream`]'s actor resources and the frame's pace, as one parameter (a system takes at
 /// most 16).
 type StreamActors<'w> = (Option<Res<'w, crate::actors::ActorWorld>>, Option<Res<'w, nvf_play::sim::SimState>>, ResMut<'w, crate::readahead::ReadAhead>, Res<'w, crate::stream_pace::StreamPace>);
@@ -582,6 +591,9 @@ pub fn stream(
     } else {
         LOADING_SCREEN_FRAME
     };
+    let deadline = if paced && streamer.loaded.contains_key(&centre) && experiment('s') {
+        deadline.min(frame_start + std::time::Duration::from_micros(250))
+    } else { deadline };
     let frame = CellFrame { start: frame_start, deadline, budgeted: paced, behind_screen, pool_start, pool_travel };
     let radius = streamer.radius;
     stream_cells(&mut commands, &world, &mut streamer, root, (centre, radius), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
@@ -631,6 +643,11 @@ fn stream_cells(
     actors: &mut Option<ActorDraw<'_, '_>>,
 ) {
     let CellFrame { start: frame_start, deadline, budgeted, behind_screen, pool_start, pool_travel } = frame;
+    if budgeted && !behind_screen && streamer.settled && streamer.centre.is_some_and(|old| old != centre) {
+        let now = std::time::Instant::now();
+        if experiment('r') { streamer.ahead.next_spec = Some(now + std::time::Duration::from_millis(160)); }
+        if experiment('d') { streamer.ahead.next_outer = Some(now + std::time::Duration::from_millis(90)); }
+    }
     streamer.centre = Some(centre);
     let want: HashSet<(i32, i32)> =
         (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect();
@@ -698,6 +715,11 @@ fn stream_cells(
         deadline
     };
 
+    let mut one = false;
+    let mut stop = || {
+        (sliced && std::time::Instant::now() >= deadline)
+            || (budgeted && experiment('t') && std::mem::replace(&mut one, true))
+    };
     // Cells under way first, nearest first.
     let mut order: Vec<(i32, i32)> = streamer.spawning.keys().copied().collect();
     order.sort_by_key(|c| steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs());
@@ -709,7 +731,7 @@ fn stream_cells(
         let t0 = std::time::Instant::now();
         let s = &mut *streamer;
         // What is left of its start first (terrain quadrants, grass), then its references.
-        let started = sp.start(commands, world, models, terrain, grass, sliced, || sliced && std::time::Instant::now() >= deadline);
+        let started = sp.start(commands, world, models, terrain, grass, sliced, &mut stop);
         if started {
             let _span = info_span!("world::cell_refs").entered();
             let (e, origin) = (sp.entity, sp.origin);
@@ -744,6 +766,13 @@ fn stream_cells(
         if budgeted && (started >= streamer.per_frame || std::time::Instant::now() >= deadline) {
             break;
         }
+        if budgeted && steps(&c) >= r && c != centre {
+            if let Some(t) = streamer.ahead.next_outer {
+                let now = std::time::Instant::now();
+                if now < t { break; }
+                if experiment('d') { streamer.ahead.next_outer = Some(now + std::time::Duration::from_millis(96)); }
+            }
+        }
         // Drawn once its models are prepared (read ahead), or after waiting long enough. The
         // cell waited for is needed now: what it still waits for moves up the read pool's
         // queue.
@@ -773,7 +802,7 @@ fn stream_cells(
         };
         commands.entity(root).add_child(e);
         let mut sp = CellSpawn { entity: e, refs, next: 0, origin, ms: 0.0, frames: 1, start, grass: None };
-        let started = sp.start(commands, world, models, terrain, grass, sliced, || sliced && std::time::Instant::now() >= deadline);
+        let started = sp.start(commands, world, models, terrain, grass, sliced, &mut stop);
         if started {
             let _span = info_span!("world::cell_refs").entered();
             spawn_until(&sp.refs, &mut sp.next, sliced.then_some(deadline), |r| {
@@ -1121,7 +1150,7 @@ impl CellSpawn {
     /// frames (hidden meanwhile), so its grass can be grown on a read thread; a cell
     /// loaded whole grows it here.
     #[allow(clippy::too_many_arguments)]
-    fn start(&mut self, commands: &mut Commands, world: &WorldData, models: &mut ModelCtx, terrain: &mut TerrainMaterials, grass: &mut crate::grass::GrassCtx, over_frames: bool, stop: impl Fn() -> bool) -> bool {
+    fn start(&mut self, commands: &mut Commands, world: &WorldData, models: &mut ModelCtx, terrain: &mut TerrainMaterials, grass: &mut crate::grass::GrassCtx, over_frames: bool, mut stop: impl FnMut() -> bool) -> bool {
         let steps = start_in_steps();
         let apart = over_frames && crate::stream_pace::on_read_threads();
         while let Some(start) = self.start.take() {
@@ -1238,6 +1267,8 @@ pub struct ReadAhead {
     listed: HashMap<(i32, i32), CellAhead>,
     /// The last exterior pass still had cells to start or finish (adaptive queue age).
     spawn_pending: bool,
+    next_spec: Option<std::time::Instant>,
+    next_outer: Option<std::time::Instant>,
     /// When each cell wanted for drawing was first found not ready (seconds).
     waiting: HashMap<(i32, i32), f64>,
     /// The start's cells read ahead on the read pool ([`start_pool_prep`]).
@@ -1555,6 +1586,13 @@ fn read_ahead_cells_with(
                 continue;
             }
             let Some(cell) = world.grid_cell(c) else { continue };
+            if let Some(t) = ahead.next_spec {
+                if steps(&c) > near {
+                    let now = std::time::Instant::now();
+                    if now < t { continue; }
+                    ahead.next_spec = Some(now + std::time::Duration::from_millis(65));
+                }
+            }
             let mut refs = cell.refs.clone();
             refs.extend(world.persistent_by_grid.get(&c).into_iter().flatten());
             let land = cell.land;
