@@ -12,7 +12,10 @@
 
 #[cfg(feature = "contained-fs")]
 pub mod anchored;
+mod archive_timing;
 pub mod data_setup;
+
+pub use archive_timing::{archive_stats, ArchiveStats};
 
 use fnv_bsa::{Archive, ArchiveFile, BsaError, FileRecord, FolderRecord, Header, StoredBlock};
 use std::collections::HashMap;
@@ -61,6 +64,17 @@ fn count_read(bytes: usize, queued: std::time::Duration, read: std::time::Durati
     BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
     QUEUED_NS.fetch_add(queued.as_nanos() as u64, Ordering::Relaxed);
     READ_NS.fetch_add(read.as_nanos() as u64, Ordering::Relaxed);
+}
+
+fn count_block(record: &FileRecord, success: bool, queued: std::time::Duration, read: std::time::Duration) {
+    count_read(record.stored_size() as usize, queued, read);
+    if success {
+        archive_timing::read(record.stored_size(), queued, read);
+    }
+}
+
+fn decode_block(block: StoredBlock) -> Result<Vec<u8>, BsaError> {
+    archive_timing::decode(|| block.decode())
 }
 
 /// `SArchiveList` of the shipped `Fallout_default.ini` and of the owner's `Fallout.ini`
@@ -272,7 +286,7 @@ impl MountedArchive {
             let got = std::time::Instant::now();
             (got, reader.read_stored(record))
         };
-        count_read(record.stored_size() as usize, got - asked, got.elapsed());
+        count_block(record, stored.is_ok(), got - asked, got.elapsed());
         stored
     }
 
@@ -1019,7 +1033,7 @@ impl Vfs {
                 let mounted = &self.archives[archive];
                 let record = &mounted.folders[folder].files[file];
                 // Inflating happens after the stored bytes are read, outside any lock (#997).
-                mounted.read_stored(record).and_then(|b| b.decode()).map_err(std::io::Error::other)
+                mounted.read_stored(record).and_then(decode_block).map_err(std::io::Error::other)
             }
         }
     }
@@ -1102,7 +1116,7 @@ impl Vfs {
         if let Some(size) = block.contents_len().filter(|n| *n > contents) {
             return Err(too_large(key, format_args!("{size} bytes decoded, more than the {contents} allowed")));
         }
-        block.decode().map_err(broken)
+        decode_block(block).map_err(broken)
     }
 
     /// The loose files under a folder (lower case, `\` between parts, no leading `\`), as
@@ -1156,8 +1170,8 @@ impl IndependentReader<'_> {
         let record = &mounted.folders[folder].files[file];
         let start = std::time::Instant::now();
         let stored = reader.read_stored(record);
-        count_read(record.stored_size() as usize, std::time::Duration::ZERO, start.elapsed());
-        stored.and_then(|b| b.decode()).map_err(std::io::Error::other)
+        count_block(record, stored.is_ok(), std::time::Duration::ZERO, start.elapsed());
+        stored.and_then(decode_block).map_err(std::io::Error::other)
     }
 }
 
@@ -1729,6 +1743,7 @@ mod tests {
             write_archive(&mut bytes, archive_flags, 0x1, 0, &[WriteFolder { name: b"meshes\\t".to_vec(), files }]).unwrap();
             std::fs::write(dir.join(n), &bytes).unwrap();
         }
+        let before = archive_stats();
         for n in ["Plain.bsa", "Named.bsa"] {
             let vfs = Vfs::open(&dir, &[n.to_string()]).unwrap();
             assert_eq!(vfs.source_of("meshes\\t\\f0.nif"), Some(n));
@@ -1743,6 +1758,14 @@ mod tests {
                     });
                 }
             });
+        }
+        if let Some(before) = before {
+            // NVF_ARCHIVE_TIMING=1. Other tests can be reading at the same time.
+            let delta = archive_stats().unwrap().since(before);
+            assert!(delta.blocks >= 2 * 8 * 4 * contents.len() as u64);
+            assert!(delta.bytes > 0 && delta.read_ns > 0 && delta.decode_ns > 0);
+            #[cfg(any(windows, unix))]
+            assert_eq!(delta.queued_ns, 0);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
