@@ -30,6 +30,10 @@
 //!   [design: fitted to the screenshot], with lights of its own on render layer
 //!   [`TABLE_LAYER`].
 
+mod camera;
+mod wagers;
+
+pub use camera::TableStage;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ImageRenderTarget, RenderTarget};
@@ -43,6 +47,7 @@ use fnv_game::blackjack::{Card, Seat};
 use nvf_assets::anim_play::Clip;
 use nvf_assets::model::{ModelCtx, Rig};
 use nvf_assets::nif_material::NifMaterial;
+use nvf_play::blackjack::presentation::Presentation;
 use nvf_play::blackjack::{BlackjackScreen, BlackjackView, Shown, Session};
 use nvf_play::pause::AidTime;
 use std::collections::HashMap;
@@ -87,7 +92,14 @@ pub struct BlackjackViewPlugin;
 
 impl Plugin for BlackjackViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, show.after(nvf_play::PlaySet::Ui).before(nvf_play::PlaySet::Sync));
+        app.init_resource::<TableStage>().add_systems(
+            Update,
+            show.after(nvf_play::PlaySet::Ui)
+                .before(nvf_play::PlaySet::Sync)
+                .run_if(resource_exists::<BlackjackScreen>)
+                .run_if(resource_exists::<nvf_assets::GameData>)
+                .run_if(resource_exists::<crate::roulette_view::TableCamera>),
+        );
     }
 }
 
@@ -104,6 +116,8 @@ struct CardSlot {
     node: usize,
     /// Moved this far (the card's parent space) once dealt, so the hand fans out.
     spread: Vec3,
+    /// Centre of the dealt card, including the fan (table space).
+    landing: Vec3,
     entity: Entity,
     faces: Vec<Entity>,
     showing: Option<Card>,
@@ -129,7 +143,8 @@ impl CardModel {
                 .map(|(_, e)| *e)
                 .collect();
             let spread = spreads.get(n - 1).copied().unwrap_or(Vec3::ZERO);
-            cards.push(CardSlot { node, entity, spread, faces, showing: None });
+            let landing = end_of(&rig, rig.group(&name), node) + parent_chain(&rig, node).transform_vector3(spread);
+            cards.push(CardSlot { node, entity, spread, landing, faces, showing: None });
         }
         Some(CardModel { rig, prefix, cards })
     }
@@ -176,14 +191,15 @@ struct Drawn {
     models: Vec<CardModel>,
     /// The table's root.
     holder: Option<Entity>,
-    /// The table's space (its root) and where the player's first card and the dealer's
-    /// land, in it.
     chips: Option<Chips>,
+    wager: Option<wagers::Wager>,
+    stage: TableStage,
+    framing: Option<camera::Framing>,
     /// The table's arrows at the first and the split hand.
     arrows: [Option<Entity>; 2],
     player_spot: Vec3,
     dealer_spot: Vec3,
-    /// Across the table, left to right as the player sees it (the table's space).
+    /// Across the table towards the player's left (the table's space).
     across: Vec3,
     materials: HashMap<(Entity, Card), Handle<NifMaterial>>,
     warned: bool,
@@ -231,7 +247,8 @@ struct WorldTable {
     place: Affine3A,
     bounds: (Vec3, Vec3),
     player: Vec3,
-    twins: Vec<fnv_sim::FormId>,
+    hide: Vec<fnv_sim::FormId>,
+    immersive: bool,
 }
 
 fn node_index(rig: &Rig, name: &str) -> Option<usize> {
@@ -291,7 +308,7 @@ fn end_of(rig: &Rig, clip: Option<&Clip>, i: usize) -> Vec3 {
     m.translation.into()
 }
 
-/// A card on the table: seconds since it was dealt, and since it started to be swept off.
+/// A card on the table: original deal time and seconds into the sweep, if any.
 type Place = (f32, Option<f32>);
 
 fn model_of(seat: Seat) -> usize {
@@ -313,9 +330,13 @@ fn show(
     mut visibility: Query<&mut Visibility>,
     mut mats: Query<&mut MeshMaterial3d<NifMaterial>>,
     mut drawn: Local<Drawn>,
+    mut stage: ResMut<TableStage>,
+    presentation: Option<Res<Presentation>>,
     (sim, play, world_root, refs, mut table_camera): InWorld,
 ) {
-    let Some(s) = screen.0.as_ref() else {
+    let intent = presentation.as_deref().copied().unwrap_or_default();
+    let immersive = intent.enabled && screen.0.as_ref().is_some_and(|s| s.coop.is_none());
+    if screen.0.is_none() || (drawn.in_world() && drawn.stage.active != immersive) {
         if !drawn.entities.is_empty() || view.is_some() {
             for e in drawn.entities.drain(..) {
                 commands.entity(e).despawn();
@@ -326,9 +347,10 @@ fn show(
             }
             *drawn = Drawn { warned: drawn.warned, ..default() };
             commands.remove_resource::<BlackjackView>();
+            *stage = TableStage::default();
         }
-        return;
-    };
+    }
+    let Some(s) = screen.0.as_ref() else { return };
     if drawn.entities.is_empty() {
         // At the table in the world: fitted onto it, as roulette's (`roulette_view::fit`).
         let world = s.table_ref.zip(sim.as_deref()).zip(play.as_deref()).zip(world_root.single().ok()).and_then(|(((t, sim), play), root)| {
@@ -337,38 +359,72 @@ fn show(
             let path = nvf_play::dropped::model_path(&play.0, base, 0)?;
             let bounds = models.model(&format!("meshes\\{}", path.trim_start_matches("meshes\\").trim_start_matches("Meshes\\")))?.bounds?;
             let player = sim.world.peek(fnv_sim::FormId::PLAYER_REF).map(|p| Vec3::from(p.pos))?;
-            let staff = crate::roulette_view::in_the_way(sim, play, &mut models, t);
-            info!("blackjack view: at {t} ({path}); {} things at the table hidden: {staff:?}", staff.len());
-            let twins = nvf_play::roulette::table_twins(sim, Some(play), t, "blackjack").into_iter().chain(staff).collect();
-            Some(WorldTable { root, place, bounds, player: place.inverse().transform_point3(player), twins })
+            let mut hide = nvf_play::roulette::table_twins(sim, Some(play), t, "blackjack");
+            if immersive {
+                // Keep this table as the base, but not duplicate table references.
+                hide.retain(|r| *r != t);
+            }
+            let inverse = place.inverse();
+            for r in crate::roulette_view::in_the_way(sim, play, &mut models, t) {
+                if immersive {
+                    // Clear loose props on the old top, not the stools or patrons.
+                    if sim.is_actor(r.0) {
+                        continue;
+                    }
+                    let Some(prop) = crate::roulette_view::ref_place(sim, r) else { continue };
+                    let p = inverse.transform_point3(prop.translation.into());
+                    if p.x < bounds.0.x || p.x > bounds.1.x || p.y < bounds.0.y || p.y > bounds.1.y || (p.z - bounds.1.z).abs() > 12.0 {
+                        continue;
+                    }
+                }
+                if !hide.contains(&r) {
+                    hide.push(r);
+                }
+            }
+            info!("blackjack view: at {t} ({path}); {} things at the table hidden: {hide:?}", hide.len());
+            Some(WorldTable { root, place, bounds, player: inverse.transform_point3(player), hide, immersive })
         });
         if !build(&mut commands, s, &mut models, &window, &mut drawn, world.as_ref()) {
             return;
         }
         if let Some(w) = &world {
-            for r in &w.twins {
+            for r in &w.hide {
                 let more = crate::roulette_view::hide_ref(r.0, &refs, &mut visibility);
                 drawn.hidden.extend(more);
             }
         }
     }
-    if let Some(at) = drawn.camera_at {
-        table_camera.set_if_neq(crate::roulette_view::TableCamera(Some((at, FOV_DEG))));
-    }
     let now = time.elapsed_secs();
-    pose(&drawn.models, &s.shown, s.discard.as_ref(), s.reveal, now, model_of, &mut transforms, &mut visibility);
+    if let Some(at) = drawn.camera_at {
+        let camera = if drawn.stage.active {
+            let camera = camera::follow(&mut drawn, s, &intent, now, time.delta_secs_f64() as f32);
+            *stage = drawn.stage;
+            camera
+        } else {
+            (at, FOV_DEG)
+        };
+        table_camera.set_if_neq(crate::roulette_view::TableCamera(Some(camera)));
+    }
+    pose(&drawn.models, &s.shown, s.discard.as_ref(), s.reveal, now, model_of, drawn.stage.active, &mut transforms, &mut visibility);
     // The arrow at the hand being played, after a split.
-    let split = s.table.hands.len() == 2 && s.table.phase == fnv_game::blackjack::Phase::Playing;
+    let split = !drawn.stage.active && s.table.hands.len() == 2 && s.table.phase == fnv_game::blackjack::Phase::Playing;
     for (i, a) in drawn.arrows.iter().enumerate() {
         if let Some(mut v) = a.and_then(|e| visibility.get_mut(e).ok()) {
             v.set_if_neq(if split && s.table.active == i { Visibility::Inherited } else { Visibility::Hidden });
         }
     }
     let (layer, to_root) = (drawn.layer(), drawn.to_root());
-    let Drawn { models: main, materials, chips: own_chips, player_spot, dealer_spot, .. } = &mut *drawn;
-    faces(s, main, &s.shown, s.discard.as_ref(), model_of, materials, &mut models, &mut mats);
+    let Drawn { models: main, materials, chips: own_chips, wager, player_spot, dealer_spot, .. } = &mut *drawn;
+    // The next deal can already be scheduled during the previous discard. Never
+    // paint those faces on the outgoing cards (especially the new hole card).
+    let shown = if stage.active && s.discard.is_some() { &[][..] } else { s.shown.as_slice() };
+    faces(s, main, shown, s.discard.as_ref(), model_of, materials, &mut models, &mut mats);
     if let Some(c) = own_chips {
-        chips(&mut commands, c, s.chips_shown(now), *player_spot, *dealer_spot, &mut models, (&layer, to_root));
+        if let Some(wager) = wager {
+            wager.draw(&mut commands, c, s, now, *player_spot, *dealer_spot, &mut models, &mut transforms);
+        } else {
+            chips(&mut commands, c, s.chips_shown(now), *player_spot, *dealer_spot, &mut models, (&layer, to_root));
+        }
     }
 }
 
@@ -401,7 +457,12 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
     // At the table in the world: the menu's table fitted onto the world's, under the world
     // root, seen by the game's own camera; else alone, far off, by a camera of its own.
     let fitted = world.zip(table_bounds).map(|(w, tb)| {
-        let f = crate::roulette_view::fit(tb, w.bounds, eye, w.player);
+        let mut f = crate::roulette_view::fit(tb, w.bounds, eye, w.player);
+        if w.immersive {
+            // The menu NIF is just a tabletop. Its felt (z ≈ -0.11) clears
+            // the world's rail, the two rails overlap, and the legs stay put.
+            f.translation.z = w.bounds.1.z + 0.35 * f.matrix3.z_axis.length();
+        }
         info!("blackjack view: the menu's table fitted onto the world's: scale {:.3}, turned {:.0}°", f.matrix3.x_axis.length(), f.matrix3.x_axis.y.atan2(f.matrix3.x_axis.x).to_degrees());
         (w.root, w.place * f)
     });
@@ -471,6 +532,21 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
         // The world's light, and a lamp over the felt (as roulette's).
         let centre = player_spot.lerp(dealer_spot, 0.5);
         let lamp = crate::roulette_view::table_lamp(commands, nvf_play::space::to_bevy(a.transform_point3(centre).to_array()));
+        if world.is_some_and(|w| w.immersive) {
+            drawn.stage = TableStage::fitted(a, player_spot, dealer_spot);
+            let root = commands.spawn((Transform::default(), Visibility::Inherited, ChildOf(holder))).id();
+            drawn.wager = Some(wagers::Wager { change: Chips { root, count: None }, placed: None });
+            // A slightly off-axis key gives the chips, hands and dealer a shadow
+            // on the felt. Change only this table's temporary lamp.
+            let key = drawn.stage.player.lerp(drawn.stage.dealer, 0.5);
+            let eye = key + Vec3::Y * crate::roulette_view::LAMP_HEIGHT - drawn.stage.right * 24.0;
+            commands.entity(lamp).insert(Transform::from_translation(eye).looking_at(key, Vec3::Z));
+            commands.entity(lamp).entry::<SpotLight>().and_modify(|mut light| {
+                light.shadow_maps_enabled = true;
+                light.shadow_map_near_z = 5.0;
+                light.shadow_depth_bias = 0.18;
+            });
+        }
         drawn.entities = vec![holder, lamp];
         commands.insert_resource(BlackjackView { image: None });
         info!("blackjack view: the table built at the world's for {} ({table_path}, {shapes_total} shapes)", s.def.name);
@@ -528,21 +604,25 @@ fn pose(
     reveal: Option<f32>,
     now: f32,
     slot: fn(Seat) -> usize,
+    immersive: bool,
     transforms: &mut Query<&mut Transform>,
     visibility: &mut Query<&mut Visibility>,
 ) {
     let mut on_table: [[Option<Place>; 7]; 3] = [[None; 7]; 3];
+    // In the seated view the up-card must land when the HUD says it does.
+    // The authored model's first slot is the hole, not the logical first draw.
+    let index = |c: &Shown| if immersive { dealer_face_slot(c.seat, c.index) } else { c.index };
     // The last round's cards: their discard sequence.
     if let Some((since, cards)) = discard {
         for c in cards {
             if let Some(m) = on_table.get_mut(slot(c.seat)).filter(|_| c.index < 7) {
-                m[c.index] = Some((-1.0, Some(now - since)));
+                m[index(c)] = Some((c.since, Some(now - since)));
             }
         }
     }
     for c in shown {
         if let Some(m) = on_table.get_mut(slot(c.seat)).filter(|_| c.index < 7 && now >= c.since) {
-            m[c.index] = Some((now - c.since, None));
+            m[index(c)] = Some((c.since, None));
         }
     }
     for (m, slots) in models.iter().zip(&on_table) {
@@ -551,16 +631,24 @@ fn pose(
             if let Ok(mut v) = visibility.get_mut(card.entity) {
                 v.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
             }
-            let Some((dealt, discard)) = *at else { continue };
+            let Some((since, discard)) = *at else { continue };
+            let dealt = now - since;
+            if immersive && m.prefix == "Dealer" && k == 0 && discard.is_none() {
+                // Don't rely on back-face culling when leaning over the table.
+                let up = reveal.is_some_and(|r| now >= r);
+                for &e in &card.faces {
+                    if let Ok(mut face) = visibility.get_mut(e) {
+                        face.set_if_neq(if up { Visibility::Inherited } else { Visibility::Hidden });
+                    }
+                }
+            }
             // How much of the hand's fan the card has: growing as it is dealt, going as
             // it is swept off.
             let progress = |clip: Option<&Clip>, t: f32| clip.map_or(1.0, |c| ((clip_time(clip, t) - c.start) / (c.stop - c.start).max(1e-3)).clamp(0.0, 1.0));
-            let tr = match discard {
+            let (mut tr, fan) = match discard {
                 Some(t) => {
                     let clip = m.clip(&format!("{}_Discard", m.prefix));
-                    let mut tr = sampled(&m.rig, clip, card.node, clip_time(clip, t));
-                    tr.translation += card.spread * (1.0 - progress(clip, t));
-                    tr
+                    (sampled(&m.rig, clip, card.node, clip_time(clip, t)), 1.0 - progress(clip, t))
                 }
                 None if m.prefix == "Dealer" && k == 0 && reveal.is_some_and(|r| now >= r) => {
                     // The flip played in REVEAL_SECONDS whatever the sequence's own length
@@ -568,17 +656,21 @@ fn pose(
                     let clip = m.clip("Dealer_Reveal");
                     let own = clip.map_or(1.0, |c| (c.stop - c.start) / c.frequency.max(1e-3));
                     let t = (now - reveal.unwrap_or(now)) * own / nvf_play::blackjack::REVEAL_SECONDS;
-                    let mut tr = sampled(&m.rig, clip, card.node, clip_time(clip, t));
-                    tr.translation += card.spread;
-                    tr
+                    (sampled(&m.rig, clip, card.node, clip_time(clip, t)), 1.0)
                 }
                 None => {
                     let clip = m.clip(&format!("{}_{:02}", m.prefix, k + 1));
-                    let mut tr = sampled(&m.rig, clip, card.node, clip_time(clip, dealt));
-                    tr.translation += card.spread * progress(clip, dealt);
-                    tr
+                    (sampled(&m.rig, clip, card.node, clip_time(clip, dealt)), progress(clip, dealt))
                 }
             };
+            tr.translation += card.spread * fan;
+            if immersive {
+                // A little unevenness on landing, fixed through the flip and
+                // fading out on discard. No game RNG or card value involved.
+                let (x, y) = (since * 7.3 + k as f32 * 2.4).sin_cos();
+                tr.translation += Vec3::new(x, y, 0.0) * (0.085 * fan);
+                tr.rotate_z(0.025 * x * fan);
+            }
             if let Ok(mut t) = transforms.get_mut(card.entity) {
                 *t = tr;
             }

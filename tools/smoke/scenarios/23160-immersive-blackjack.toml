@@ -1,0 +1,22 @@
+[[scenario]]
+name = "immersive-blackjack"
+source = "docs/spec-notes/blackjack.md §6.1: real Gomorrah table, first person, shoulder, both close-ups, split and exit"
+areas = ["blackjack", "menus", "casino"]
+paths = ["engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/blackjack/**", "engine/nvf-play/src/pad.rs", "engine/nvforever/src/blackjack_view.rs", "engine/nvforever/src/blackjack_view/**", "engine/nvforever/src/blackjack_people.rs", "engine/nvforever/src/player_body/blackjack.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "3:5", NVF_PLAY_TEST_SETTINGS = "4:tweak-immersive-blackjack", NVF_PLAY_TEST_BLACKJACK = "1:seed:7,6:chips:140521:500,6.1:stack:Ah-9c-Kd-7s-8h-10c-8d-6s-3c-10d-9h-5c,7:open:140521,9:help,10:bet:25,11:third,13:deal,17:first,18:deal,21:mine,22:normal,23:split,26:hit,27:third,28:stay,29:dealer,30:normal,31:stay,36:exit", NVF_PLAY_TEST_SHOTS = "6:approach.png,10:seated.png,12:shoulder.png,14:deal.png,15.5:paid.png,20.6:pair.png,21.7:mine.png,25.5:split.png,29.6:dealer.png,32:reveal.png,38:exit.png" }
+args = ["--cell", "Gomorrah01", "--play", "--no-voice", "--no-messages", "--pos=3004,2751,6376", "--heading", "0", "--pitch=-12"]
+run_seconds = 40
+expect = [
+  "blackjack: at the table 0x001711A6 in the world",
+  "blackjack: immersive mode=first focus=normal",
+  "blackjack stage: shoulder=false shot=Wide",
+  "blackjack stage: shoulder=true shot=Wide",
+  "blackjack: round 1 over: blackjack (dealer 16); paid 63, net 38",
+  "blackjack: immersive mode=first focus=mine",
+  "blackjack: split",
+  "blackjack: immersive mode=third focus=dealer",
+  "blackjack: round 2 over: lose, lose (dealer 21); paid 0, net -50",
+  "blackjack: closed (the player left",
+]
+order = [["shoulder=false shot=Wide", "shoulder=true shot=Wide", "round 1 over", "focus=mine", "blackjack: split", "focus=dealer", "round 2 over", "blackjack: closed"]]
+manual = "Check the dealer, equipped hands, shoulder, moving chips and both split hands. The hole card must stay hidden until the reveal. Compare approach and exit for restored camera, actors, lighting and table."

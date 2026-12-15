@@ -1,0 +1,553 @@
+//! A cast for the in-world, single-player blackjack camera. Dress a render-only
+//! skeleton from each chosen actor's actual outfit and face. Don't move even the
+//! *visual* root of the live actor: its bones feed gameplay (limbs::publish_limbs).
+//! Only mask its meshes, and only for frames we have a complete replacement for.
+
+use crate::actors::{self, ActorWorld};
+use crate::blackjack_view::TableStage;
+use crate::limbs::ActorRig;
+use crate::outfits::{Dressed, Equipment};
+use bevy::prelude::*;
+use fnv_game::blackjack::Seat;
+use fnv_sim::FormId;
+use nvf_assets::actor::{bind_clip, blend_player, spawn_actor, ActorCtx, ActorParts, PreparedSkeleton};
+use nvf_assets::anim_play::{BlendPlayer, Layer};
+use nvf_assets::model::ModelCtx;
+use nvf_play::blackjack::{BlackjackScreen, Session, Shown, CARD_SECONDS, DEAL_GAP, DISCARD_SECONDS, REVEAL_SECONDS};
+use nvf_play::pause::AidTime;
+use nvf_play::script::ScriptState;
+use std::sync::Arc;
+
+pub struct BlackjackPeoplePlugin;
+
+impl Plugin for BlackjackPeoplePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Cast>()
+            .add_systems(First, restore.run_if(|cast: Res<Cast>| !cast.masked.is_empty()))
+            .add_systems(
+                PostUpdate,
+                (assemble, animate).chain()
+                    .run_if(|cast: Res<Cast>, stage: Option<Res<TableStage>>| cast.table.is_some() || stage.is_some_and(|s| s.active))
+                    .before(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            );
+    }
+}
+
+#[derive(Resource, Default)]
+struct Cast {
+    table: Option<(FormId, f32, Entity)>,
+    masked: Vec<(Entity, Visibility)>,
+}
+
+fn restore(mut cast: ResMut<Cast>, mut shapes: Query<&mut Visibility, With<Mesh3d>>) {
+    for (e, before) in cast.masked.drain(..) {
+        if let Ok(mut v) = shapes.get_mut(e) {
+            *v = before;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Role {
+    Dealer,
+    Patron(f32),
+}
+
+// Table REFR -> dealer ACHR, from the local FalloutNV.esm's dealer packages,
+// linked markers and placements. Not every table is staffed. In particular don't
+// borrow the next table's dealer, a roulette dealer, or any other White Glove.
+fn assigned(table: u32) -> Option<u32> {
+    Some(match table {
+        0x119E6A => 0x11A4EC, // Wrangler
+        0x11EDA5 => 0x151DC7, // Tops
+        0x151E68 => 0x151DB0,
+        0x11E811 => 0x151DAF,
+        0x10FA03 => 0x161FE2, // Gomorrah
+        0x117131 => 0x171CF0,
+        0x11887B => 0x11B1AB, // Ultra-Luxe
+        0x0A5722 => 0x162C1B, // Vikki & Vance
+        0x0A58D6 => 0x162C1F,
+        0x0A59A0 => 0x162C20,
+        _ => return None,
+    })
+}
+
+// NPC_ bases for a cosmetic stand-in only. Never insert ActorRig, RefVisual,
+// inventory, AI, or an actor reference for any of the figures on this stage.
+fn stand_in(casino: u32) -> Option<u32> {
+    Some(match casino {
+        0x144C42 => 0x161508,
+        0x144C3F => 0x151DC8,
+        0x140521 => 0x161FD1,
+        0x144C40 => 0x118345,
+        0x144C41 => 0x1629D6,
+        _ => return None,
+    })
+}
+
+fn gambler(edid: &str) -> bool {
+    let id = edid.to_ascii_lowercase();
+    ["vtopsgambler", "vtopsncrgambler", "vgomgambler", "vulncrgambler", "vfsatomicwranglergambler", "vfstouristgamblerwrangler"].into_iter().any(|prefix| id.starts_with(prefix))
+}
+
+type Candidates<'w, 's> = Query<'w, 's, (Entity, &'static ActorRig, &'static Dressed, &'static GlobalTransform, &'static InheritedVisibility),
+    (Without<crate::locomotion::Dying>, Without<crate::ragdoll::Corpse>, Without<crate::knockouts::KnockedOut>, Without<crate::outfits::PuppetEquipment>)>;
+
+fn live<'a>(stage: Option<&TableStage>, screen: Option<&'a BlackjackScreen>) -> Option<&'a Session> {
+    stage.filter(|s| s.active && s.scale.is_finite() && s.scale > 0.0)?;
+    screen?.0.as_ref().filter(|s| s.coop.is_none() && s.table_ref.is_some())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble(
+    mut commands: Commands,
+    stage: Option<Res<TableStage>>,
+    screen: Option<Res<BlackjackScreen>>,
+    script: Option<Res<ScriptState>>,
+    actors: Option<Res<ActorWorld>>,
+    parts: Option<ResMut<ActorParts>>,
+    models: Option<ModelCtx>,
+    candidates: Candidates,
+    mut cast: ResMut<Cast>,
+) {
+    let session = live(stage.as_deref(), screen.as_deref());
+    if let Some((table, opened, root)) = cast.table {
+        if session.is_some_and(|s| s.table_ref == Some(table) && s.opened == opened) {
+            return;
+        }
+        commands.entity(root).try_despawn();
+        cast.table = None;
+    }
+    let (Some(s), Some(stage), Some(actors), Some(mut parts), Some(mut models)) = (session, stage, actors, parts, models) else { return };
+    let Some(table) = s.table_ref else { return };
+    let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
+    // Local table axes: screen right, towards the dealer, up. Origin = hole card.
+    let frame = Transform {
+        translation: stage.dealer,
+        rotation: Quat::from_mat3(&Mat3::from_cols(stage.right, stage.forward, Vec3::Y)),
+        scale: Vec3::splat(stage.scale),
+    };
+    let root = commands.spawn((Name::new("Blackjack people"), frame, Visibility::Inherited)).id();
+    cast.table = Some((table, s.opened, root));
+
+    let mut seats = [None; 3];
+    let mut best = [f32::INFINITY; 3];
+    if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) {
+        for (entity, rig, _, at, visible) in &candidates {
+            let id = FormId(rig.reference);
+            let d = (at.translation() - stage.dealer) / stage.scale;
+            if !visible.get() || id == FormId::PLAYER_REF || d.length() > 150.0 || d.y.abs() > 51.0 {
+                continue;
+            }
+            let slot = if Some(rig.reference) == assigned(table.0) {
+                0
+            } else {
+                let Some(npc) = actors.actors.npcs.get(&FormId(rig.base)) else { continue };
+                if !npc.edid.as_deref().is_some_and(gambler) || d.length() > 98.0 || d.dot(stage.forward) > 15.0 {
+                    continue;
+                }
+                if d.dot(stage.right) < 0.0 { 1 } else { 2 }
+            };
+            if rt.game.with_player(id) || rt.game.is_coop_actor(id) || rt.game.is_dead(id) || rt.game.is_dying(id) {
+                continue;
+            }
+            let distance = d.length_squared();
+            if distance < best[slot] {
+                best[slot] = distance;
+                seats[slot] = Some(entity);
+            }
+        }
+    }
+    for (slot, role) in [Role::Dealer, Role::Patron(-1.0), Role::Patron(1.0)].into_iter().enumerate() {
+        let (base, reference, outfit) = if let Some((_, rig, dressed, _, _)) = seats[slot].and_then(|e| candidates.get(e).ok()) {
+            (rig.base, rig.reference, Some(Equipment { worn: dressed.worn.clone(), weapon: None, weapon_mods: 0 }))
+        } else if role == Role::Dealer {
+            let Some(base) = stand_in(s.casino.0) else { continue };
+            (base, base, None)
+        } else {
+            continue;
+        };
+        let appearance = crate::outfits::appearance(&actors, base, reference, outfit.as_ref());
+        let drawn = appearance.ok().and_then(|a| dress(&mut commands, root, &actors, &mut ctx, &a, role, seats[slot])).is_some();
+        info!("blackjack people: table {table}, {role:?} base={base:08X} reference={:?} drawn={drawn}", seats[slot].map(|_| FormId(reference)));
+    }
+    info!("blackjack people: table {table}, seats (dealer, left, right) {seats:?}");
+}
+
+#[derive(Component)]
+struct Person {
+    role: Role,
+    original: Option<Entity>,
+    skeleton: Arc<PreparedSkeleton>,
+    height: f32,
+    idle: BlendPlayer,
+    pose: Vec<Transform>,
+}
+
+fn dress(
+    commands: &mut Commands,
+    root: Entity,
+    actors: &ActorWorld,
+    ctx: &mut ActorCtx,
+    a: &fnv_actor::Appearance,
+    role: Role,
+    original: Option<Entity>,
+) -> Option<()> {
+    let path = match role {
+        Role::Dealer => r"meshes\characters\_male\idleanims\dynamicidle_nvblackjack_dealeridle.kf",
+        Role::Patron(_) => r"meshes\characters\_male\idleanims\dynamicidle_sitstool.kf",
+    };
+    let skeleton = ctx.skeleton(&a.skeleton)?;
+    let bound = bind_clip(&skeleton, ctx.clip(path)?);
+    for name in ["Bip01 Spine", "Bip01 Head", "Bip01 L UpperArm", "Bip01 R UpperArm", "Bip01 L Thigh", "Bip01 R Thigh"] {
+        let i = skeleton.by_name.get(name)?;
+        if !bound.tracks.iter().any(|(node, _, _)| node == i) {
+            return None;
+        }
+    }
+    let mut stats = actors::ActorStats::default();
+    let (indices, uses): (Vec<_>, Vec<_>) = actors::part_uses(a, actors, ctx, &mut stats).into_iter().unzip();
+    if stats.parts_missing > 0 {
+        return None;
+    }
+    let body = |i: usize| {
+        let p = &a.parts[indices[i]];
+        p.role == "armor" && actors.actors.armors.get(&p.form).is_some_and(|armor| armor.slots & fnv_actor::resolve::slot::UPPER_BODY != 0)
+    };
+    let spawned = spawn_actor(commands, root, Transform::IDENTITY, &skeleton, &uses);
+    if spawned.unbound != 0 || !spawned.part_of.iter().any(|&i| body(i)) || !spawned.part_of.iter().any(|&i| a.parts[indices[i]].role == "head:head") {
+        commands.entity(spawned.root).despawn();
+        return None;
+    }
+    let mut idle = blend_player(&spawned, &skeleton);
+    idle.layers[0] = Some(Layer { clip: Arc::new(bound), phase: 0.0, weight: 1.0 });
+    let pose = skeleton.locals.clone();
+    let height = (a.height * a.race_height) as f32;
+    commands.entity(spawned.root).insert((Visibility::Hidden, Person { role, original, skeleton, height, idle, pose }));
+    Some(())
+}
+
+// Positions are palm centres in table units. The shoe is on the dealer's left:
+// Deck (6.08, -13.61) relative to Dealer_01 (4.14, 3.45), projected onto
+// the first-card axes. The slide continues after the fingers release it.
+const SHOE: Vec3 = Vec3::new(13.7, 10.4, 2.2);
+const REST: Vec3 = Vec3::new(-5.5, 7.2, 3.5);
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[derive(Default)]
+struct Motion {
+    deal: f32,
+    leaning: f32,
+    to_player: bool,
+    flip: f32,
+    sweep: f32,
+    across: f32,
+    reaction: f32,
+}
+
+fn motion(shown: &[Shown], reveal: Option<f32>, discard: Option<f32>, paid: Option<f32>, now: f32) -> Motion {
+    let mut m = Motion::default();
+    // Split moves the second card to another slot, retaining its vector index.
+    // It's already on the felt, not another card out of the shoe.
+    for c in shown.iter().filter(|c| now >= c.since && !(c.seat == Seat::Hand(1) && c.index == 0)) {
+        let t = now - c.since;
+        // The arm returns for each card; the shoulders stay forward through
+        // an uninterrupted run of cards, then settle back.
+        let release = CARD_SECONDS * 0.34;
+        m.leaning = m.leaning.max(smooth(t / release) * smooth((CARD_SECONDS + 0.28 - t) / 0.28));
+        if t < DEAL_GAP {
+            m.deal = smooth(t / release) * smooth((DEAL_GAP - t) / (DEAL_GAP - release));
+            m.to_player = c.seat != Seat::Dealer;
+        }
+    }
+    if let Some(t) = reveal {
+        let age = now - t;
+        m.flip = smooth(age / (REVEAL_SECONDS * 0.4)) * smooth((REVEAL_SECONDS + 0.24 - age) / 0.31);
+    }
+    if let Some(t) = discard {
+        let age = now - t;
+        m.sweep = smooth(age / 0.27) * smooth((DISCARD_SECONDS - age) / 0.36);
+        m.across = smooth((age - 0.3) / 0.68);
+    }
+    if let Some(t) = paid {
+        let age = now - t;
+        m.reaction = smooth(age / 0.38) * smooth((1.28 - age) / 0.7);
+    }
+    m
+}
+
+struct Pose {
+    shoulders: Vec3,
+    facing: Vec3,
+    gaze: Vec3,
+    palms: [Vec3; 2],
+    roll: f32,
+}
+
+fn blocking(role: Role, t: f32, m: &Motion) -> Pose {
+    let breath = (t * 1.6).sin() * 0.22;
+    match role {
+        Role::Dealer => {
+            let release = if m.to_player { Vec3::new(9.2, 2.2, 2.8) } else { Vec3::new(10.5, 5.6, 1.9) };
+            let give = SHOE.lerp(release, m.deal);
+            let flip = REST.lerp(Vec3::new(-1.6, 0.4, 2.1), m.flip);
+            let collect = Vec3::new(2.0, -1.0, 1.7).lerp(Vec3::new(16.0, 10.0, 2.0), m.across);
+            let lean = (0.60 * m.leaning).max(m.flip).max(m.sweep * (1.0 - m.across));
+            let watching = m.leaning.max(m.flip).max(m.sweep);
+            Pose {
+                shoulders: Vec3::new(1.8 + m.leaning, 14.0 - 4.3 * lean, 15.8 + breath - 3.8 * lean),
+                facing: Vec3::NEG_Y,
+                gaze: Vec3::new((t * 0.68).sin() * 0.10 + 0.24 * m.deal, -1.0, -0.13 - 0.55 * watching - 0.2 * m.reaction),
+                palms: [give.lerp(collect, m.sweep), flip.lerp(Vec3::new(-2.0, 0.5, 2.4), m.sweep)],
+                roll: 1.3 * m.flip,
+            }
+        }
+        Role::Patron(side) => {
+            let facing = Vec3::new(-side, 0.48, 0.0).normalize();
+            let across = facing.cross(Vec3::Z);
+            let shoulders = Vec3::new(2.5 + 29.0 * side, -9.5, 12.7 + breath) + facing * m.reaction;
+            let centre = shoulders + facing * 10.5 - Vec3::Z * 10.8;
+            Pose {
+                shoulders,
+                facing,
+                gaze: facing + across * (0.21 * (t * 0.53).sin()) - Vec3::Z * (0.32 + 0.23 * m.flip - 0.25 * m.reaction),
+                palms: [centre - across * 3.4, centre + across * 3.4 + Vec3::Z * 1.4 * m.reaction],
+                roll: 0.0,
+            }
+        }
+    }
+}
+
+// Map the skeleton's +Y forward, +Z up onto a direction in the stage.
+fn facing(dir: Vec3) -> Quat {
+    let right = dir.cross(Vec3::Z).normalize();
+    Quat::from_mat3(&Mat3::from_cols(right, dir.normalize(), right.cross(dir).normalize()))
+}
+
+impl Person {
+    fn node(&self, name: &str) -> Option<usize> {
+        self.skeleton.by_name.get(name).copied()
+    }
+
+    fn at(&self, mut i: usize) -> Transform {
+        let mut tr = self.pose[i];
+        while let Some(p) = self.skeleton.parents[i] {
+            tr = self.pose[p].mul_transform(tr);
+            i = p;
+        }
+        tr
+    }
+
+    fn turn(&mut self, i: usize, rotation: Quat) -> Option<()> {
+        let parent = self.at(self.skeleton.parents[i]?);
+        self.pose[i].rotation = (parent.rotation.inverse() * rotation).normalize();
+        Some(())
+    }
+
+    fn place(&mut self, scale: f32, t: f32, m: &Motion, scratch: &mut Vec<(usize, Transform)>) -> Option<()> {
+        let layer = self.idle.layers[0].as_mut()?;
+        let clip = &layer.clip.clip;
+        layer.phase = (t * clip.frequency / clip.length().max(0.01)).fract();
+        self.idle.sample(scratch);
+        for &(i, local) in scratch.iter() {
+            // The KF curls the fingers around prop cards or a stool. Open them
+            // for the felt, preserving the skeleton's natural resting spread.
+            self.pose[i] = if self.skeleton.names[i].as_deref().is_some_and(|n| n.contains(" Finger") || n.contains(" Thumb")) {
+                self.skeleton.locals[i]
+            } else {
+                local
+            };
+        }
+        let p = blocking(self.role, t, m);
+        // Anchor on the sampled shoulders, not the KF's furniture offsets.
+        // Keep real arm lengths: the parent's table scale cancels here.
+        self.pose[0] = Transform::from_scale(Vec3::splat(self.height / scale));
+        let left = self.at(self.node("Bip01 L UpperArm")?).translation;
+        let right = self.at(self.node("Bip01 R UpperArm")?).translation;
+        let axis = (right - left).with_z(0.0).try_normalize()?;
+        let across = p.facing.cross(Vec3::Z);
+        let turn = Quat::from_rotation_z(across.y.atan2(across.x) - axis.y.atan2(axis.x));
+        self.pose[0].rotation = turn;
+        self.pose[0].translation = p.shoulders - turn * left.lerp(right, 0.5);
+        let head = self.node("Bip01 Head")?;
+        let bind = self.skeleton.bind_world[head].to_scale_rotation_translation().1;
+        self.turn(head, facing(p.gaze) * bind)?;
+        self.arm(false, p.facing, p.palms[0], 0.0)?;
+        self.arm(true, p.facing, p.palms[1], p.roll)?;
+        self.pose.iter().all(Transform::is_finite).then_some(())
+    }
+
+    fn arm(&mut self, right: bool, forward: Vec3, palm: Vec3, roll: f32) -> Option<()> {
+        let (side, names) = if right {
+            (1.0, ["Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 R Hand", "Bip01 R Finger2", "Bip01 R Finger3", "Bip01 R Thumb1"])
+        } else {
+            (-1.0, ["Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 L Hand", "Bip01 L Finger2", "Bip01 L Finger3", "Bip01 L Thumb1"])
+        };
+        let [Some(u), Some(f), Some(h), Some(a), Some(b), Some(thumb)] = names.map(|n| self.node(n)) else { return None };
+        let (upper, fore, hand) = (self.at(u), self.at(f), self.at(h));
+        let (s, e, w) = (upper.translation, fore.translation, hand.translation);
+        if !(s.distance(e) > 0.01 && e.distance(w) > 0.01) {
+            return None;
+        }
+        let outward = forward.cross(Vec3::Z) * side;
+        let along = (forward - outward * 0.34).normalize();
+        let knuckles = self.pose[a].translation.lerp(self.pose[b].translation, 0.5);
+        let wrist = palm - along * (knuckles.length() * hand.scale.x * 0.6);
+        let pole = outward - forward * 0.55 - Vec3::Z * 0.28;
+        let (elbow, end) = crate::armwrestle_free_arm::solve(s, e, w, wrist, pole);
+        let swing = Quat::from_rotation_arc((e - s).normalize(), (elbow - s).normalize());
+        let bend = Quat::from_rotation_arc(swing * (w - e).normalize(), (end - elbow).normalize());
+        self.turn(u, swing * upper.rotation)?;
+        self.turn(f, bend * swing * fore.rotation)?;
+        // Derive the palm normal separately for the mirrored hands.
+        let axis = knuckles.try_normalize()?;
+        let normal = self.pose[thumb].translation.cross(axis).try_normalize()? * side;
+        let down = Quat::from_axis_angle(along, roll) * Vec3::NEG_Z;
+        let basis = Mat3::from_cols(axis, normal.cross(axis), normal);
+        let target = Mat3::from_cols(along, down.cross(along), down);
+        self.turn(h, Quat::from_mat3(&(target * basis.transpose())))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn animate(
+    stage: Option<Res<TableStage>>,
+    screen: Option<Res<BlackjackScreen>>,
+    time: Option<AidTime>,
+    mut people: Query<(&mut Person, &mut Visibility), Without<Mesh3d>>,
+    mut transforms: Query<&mut Transform>,
+    children: Query<&Children>,
+    mut shapes: Query<&mut Visibility, With<Mesh3d>>,
+    mut cast: ResMut<Cast>,
+    mut scratch: Local<Vec<(usize, Transform)>>,
+) {
+    let session = live(stage.as_deref(), screen.as_deref());
+    for (mut person, mut visibility) in &mut people {
+        *visibility = Visibility::Hidden;
+        let (Some(stage), Some(s), Some(clock)) = (stage.as_deref(), session, time.as_ref()) else { continue };
+        let now = clock.elapsed_secs();
+        let m = motion(&s.shown, s.reveal, s.discard.as_ref().map(|d| d.0), s.paid.map(|p| p.0), now);
+        let offset = match person.role {
+            Role::Dealer => 0.0,
+            Role::Patron(side) => 5.0 + side * 2.0,
+        };
+        if person.place(stage.scale, now - s.opened + offset, &m, &mut scratch).is_none() {
+            continue;
+        }
+        if !person.idle.nodes.iter().zip(&person.pose).all(|(&e, &pose)| {
+            let Ok(mut tr) = transforms.get_mut(e) else { return false };
+            *tr = pose;
+            true
+        }) {
+            continue;
+        }
+        if let Some(actor) = person.original {
+            if !children.contains(actor) {
+                continue;
+            }
+            for e in children.iter_descendants(actor) {
+                if let Ok(mut v) = shapes.get_mut(e) {
+                    cast.masked.push((e, *v));
+                    *v = Visibility::Hidden;
+                }
+            }
+        }
+        *visibility = Visibility::Inherited;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fnv_game::blackjack::Card;
+
+    #[test]
+    fn only_the_assigned_dealer_and_casino_gamblers() {
+        assert_eq!(assigned(0x119E6A), Some(0x11A4EC));
+        assert_eq!(assigned(0x1711A5), None);
+        assert_eq!(stand_in(0x144C42), Some(0x161508));
+        assert_eq!(stand_in(0), None);
+        assert!(gambler("VFSAtomicWranglerGambler"));
+        assert!(gambler("VTopsGamblerCFg"));
+        for name in ["VWranglerDealer2", "VFSHighTimesDealer", "VStreetDeadGambler01", "Boone", "VMS18WhiteGlovePitBoss"] {
+            assert!(!gambler(name));
+        }
+    }
+
+    #[test]
+    fn a_split_and_future_cards_do_not_start_a_deal() {
+        let card = |seat, since| Shown { seat, index: 0, since, card: Card(0) };
+        let cards = [card(Seat::Hand(1), 1.0), card(Seat::Dealer, 1.0 + DEAL_GAP)];
+        let sample = |now| motion(&cards, Some(2.0), Some(3.0), Some(2.5), now);
+        let early = sample(1.2);
+        assert_eq!(early.deal + early.flip + early.sweep + early.reaction, 0.0);
+        assert!(sample(1.0 + DEAL_GAP + 0.21).deal > 0.97);
+        assert!(sample(2.0 + REVEAL_SECONDS * 0.5).flip > 0.99);
+        assert!(sample(2.9).reaction > 0.99);
+        assert!(sample(3.6).sweep > 0.99);
+        assert!(sample(3.0 + DISCARD_SECONDS).sweep < 1e-5);
+    }
+
+    #[test]
+    fn dealer_reaches_the_release_and_flip_at_native_scale() {
+        // Human upper arm / forearm / knuckles from the local skeleton.nif;
+        // CardTable01's long edge divided by the menu table's is about 2.36.
+        let scale = 2.36;
+        let deal = Motion { deal: 1.0, leaning: 1.0, to_player: true, ..default() };
+        let flip = Motion { flip: 1.0, ..default() };
+        for (right, motion) in [(false, deal), (true, flip)] {
+            let p = blocking(Role::Dealer, 0.0, &motion);
+            let side = if right { 1.0 } else { -1.0 };
+            let shoulder = p.shoulders - Vec3::X * side * 5.8;
+            let arm = ["UpperArm", "Forearm", "Hand", "Finger2", "Finger3", "Thumb1"];
+            let letter = if right { "R" } else { "L" };
+            let mut skeleton = PreparedSkeleton::default();
+            for (i, bone) in arm.iter().enumerate() {
+                skeleton.by_name.insert(format!("Bip01 {letter} {bone}"), i + 1);
+            }
+            skeleton.parents = vec![None, Some(0), Some(1), Some(2), Some(3), Some(3), Some(3)];
+            let pose = vec![
+                Transform::from_scale(Vec3::splat(1.0 / scale)),
+                Transform::from_translation(shoulder * scale),
+                Transform::from_xyz(17.36, 0.0, 0.0),
+                Transform::from_xyz(18.13, 0.0, 0.0),
+                Transform::from_xyz(7.0, 0.0, 0.8),
+                Transform::from_xyz(7.0, 0.0, -0.8),
+                Transform::from_xyz(0.5, 0.0, side * 1.5),
+            ];
+            let mut person = Person {
+                role: Role::Dealer, original: None, skeleton: Arc::new(skeleton), height: 1.0,
+                idle: BlendPlayer::new(Vec::new(), Arc::new(Vec::new())), pose,
+            };
+            let target = p.palms[right as usize];
+            person.arm(right, p.facing, target, p.roll).unwrap();
+            let wrist = person.at(3);
+            assert!(wrist.transform_point(Vec3::X * 4.2).distance(target) < 0.01);
+            assert!((shoulder.distance(person.at(2).translation) * scale - 17.36).abs() < 0.01);
+            assert!((person.at(2).translation.distance(wrist.translation) * scale - 18.13).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn losing_the_session_restores_the_mesh_and_removes_the_whole_cast() {
+        let mut app = App::new();
+        app.add_plugins(BlackjackPeoplePlugin);
+        let shape = app.world_mut().spawn((Mesh3d::default(), Visibility::Hidden)).id();
+        let root = app.world_mut().spawn_empty().id();
+        let child = app.world_mut().spawn(ChildOf(root)).id();
+        app.world_mut().resource_mut::<Cast>().table = Some((FormId(1), 0.0, root));
+        let gone = app.world_mut().spawn_empty().id();
+        app.world_mut().despawn(gone);
+        app.world_mut().resource_mut::<Cast>().masked.extend([(gone, Visibility::Inherited), (shape, Visibility::Visible)]);
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(shape), Some(&Visibility::Visible));
+        assert!(app.world().resource::<Cast>().masked.is_empty());
+        assert!(app.world().get_entity(child).is_err());
+        assert!(app.world().get_entity(root).is_err());
+    }
+}

@@ -264,6 +264,32 @@ numeric encoding.
   `GAMEBlackJackCardDeal`, `…CardFlip`, `…CardShuffle`, `…CardCollect`,
   `…CardCollectDealer`, `…IncreaseBet`, `…DecreaseBet`, `…Win`, `…Lose`.
 
+### 6.1. Immersive Blackjack
+
+Turn on **Immersive Blackjack** (`tweak-immersive-blackjack`, off by default) under
+**Tweaks > Menus > Terminals and Minigames**. This changes the presentation at a
+placed solo table. Shared games and games without a usable world table keep the
+original view.
+
+| At the table | Controller | Keyboard |
+| --- | --- | --- |
+| Switch between seated first person and over the shoulder | Click right stick | V |
+| Look around | Right stick | I, J, K, L |
+| Inspect the active hand | Hold D-pad down | Hold down arrow |
+| Inspect the dealer's cards | Hold D-pad up | Hold up arrow |
+
+Release to return to the action. Each visit starts in first person. The corner
+prompts use the usual blackjack controls. **Blackjack Hand Total** still controls
+the running total. The compact display counts only landed, visible cards. The
+camera, hands, chips and sounds follow the existing deal and settlement events,
+not another simulation. The casino's ambient sound and music continue.
+
+The renderer poses the equipped Courier and uses temporary dressed figures for
+supported dealers and eligible nearby gamblers. They have no AI, inventory, bets
+or cards. Missing outfits or compatible idles can leave a seat empty. Base-game
+casino dealers have assignments or cosmetic stand-ins; the Sierra Madre's
+holograms and mod-added dealer types have no assigned animation here.
+
 ## 7. Open questions for the owner
 
 - The deal-phase button words, the status lines and the refusals (screenshots of a fresh
