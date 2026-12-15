@@ -2144,6 +2144,12 @@ fallbacks (an empty list, e.g. capabilities not read); upstream panics there (`u
 FIFO is the one present mode every Vulkan surface must offer [documented: Vulkan spec,
 `VkPresentModeKHR`]. Nothing else changes.
 
+Linux RADV uploads ([design], `NVF_HOST_IMAGE_COPY=1`): with `raw_vulkan_init`,
+`src/texture/gpu_image.rs` tries `upload_bc` for new render-only BC textures.
+On upgrade, keep the wgpu-hal import on the creating device with the returned
+initial state, and `create_texture_with_data` as fallback. Recheck the ignored
+`host_bc_round_trip_all_mips` test on RADV.
+
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 The shader cache, for composed shaders kept between runs (perf/pipeline-cache, 2026-11-19).
@@ -2302,6 +2308,17 @@ Budget-eligible heap filtering for Vulkan `CpuToGpu` staging ([design,
 `gpu_allocator::vulkan::cpu_to_gpu_memory_type_candidates` with per-heap
 `VK_EXT_memory_budget` headroom so full device-local heaps do not reject staging
 allocations when host-coherent system RAM still has budget headroom.
+
+Linux Vulkan experiments ([design], [runtime checks](../../tools/htpc/README.md#linux-runtime-checks)):
+keep the original device callbacks and fallback in `src/vulkan/adapter.rs` on upgrade.
+
+- `host_copy.rs` negotiates `VK_EXT_host_image_copy` on RADV and fills every
+  mip before Bevy imports the image. Recheck that `COPY_SRC | RESOURCE` maps
+  to `GENERAL` and that wgpu takes ownership of the allocation exactly once.
+- `instance.rs` and `swapchain/native.rs` hook surface queries, swapchain
+  creation and present for `swapchain/timing.rs`. Keep IDs and asynchronous
+  timing results per swapchain, without scheduling or waiting. Replace
+  `timing/abi.rs` when ash provides `VK_KHR_present_id2` and `VK_EXT_present_timing`.
 
 ## naga 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
 
