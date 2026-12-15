@@ -13,6 +13,10 @@
 //!   AMD's drivers offer it: Windows Adrenalin 24.9.1 or later, Linux Mesa RADV 26.3 or later
 //!   [documented: GPUOpen's Anti-Lag 2 page; Mesa 26.3]. Elsewhere the settings row is dimmed
 //!   and the log says so, once.
+//!   On Linux, `NVF_MESA_ANTI_LAG=1 ./nvforever.sh` can request Mesa's implicit layer
+//!   [documented: Mesa 25.3 release notes, `VkLayer_MESA_anti_lag.json`]. The launcher sets
+//!   the environment before startup. The device checks below still decide availability,
+//!   not the environment, the presence of a manifest or the choice of upscaler.
 //! - **The calls.** `vkAntiLagUpdateAMD` goes "immediately before input to the application is
 //!   processed", where it may block to pace the CPU, and again "before `QueuePresent`" with the
 //!   same frame index [documented: Khronos `proposals/VK_AMD_anti_lag.adoc`].
@@ -228,6 +232,12 @@ impl Plugin for AntiLagPlugin {
         }
         let Some(render) = app.get_sub_app(RenderApp) else { return };
         let world = render.world();
+        #[cfg(target_os = "linux")]
+        if std::env::var("ENABLE_LAYER_MESA_ANTI_LAG").as_deref() == Ok("1") {
+            info!("latency reduction: ENABLE_LAYER_MESA_ANTI_LAG=1 requests Mesa's implicit layer; Vulkan device support checked separately");
+        } else if std::env::var("NVF_MESA_ANTI_LAG").as_deref() == Ok("1") {
+            info!("latency reduction: NVF_MESA_ANTI_LAG=1 but no Mesa enable flag; use nvforever.sh and check explicit layer overrides");
+        }
         let enabled = world.get_resource::<AdditionalVulkanFeatures>().is_some_and(|f| f.has::<AntiLagEnabled>());
         let adapter = world.get_resource::<RenderAdapterInfo>().map_or_else(String::new, |i| format!("{} ({:?}, {} {})", i.name, i.backend, i.driver, i.driver_info));
         let driver = if enabled { world.get_resource::<RenderDevice>().and_then(|d| load(d.wgpu_device())) } else { None };
@@ -251,7 +261,10 @@ impl Plugin for AntiLagPlugin {
                     app.insert_resource(driver.clone());
                     app.sub_app_mut(RenderApp).insert_resource(driver);
                 }
-                Err(why) => info!("latency reduction: not available on {adapter}: no AMD Anti-Lag (its Vulkan driver has no VK_AMD_anti_lag) and no NVIDIA low latency ({why})"),
+                Err(why) => {
+                    let amd = if enabled { "vkAntiLagUpdateAMD not loaded" } else { "VK_AMD_anti_lag or its antiLag feature not enabled" };
+                    info!("latency reduction: not available on {adapter}: no AMD Anti-Lag ({amd}) and no NVIDIA low latency ({why})");
+                }
             },
         }
     }
@@ -327,14 +340,16 @@ fn announce_present(presenting: Res<Presenting>, driver: Option<Res<AntiLagDrive
 fn log_switch(world: &World, mut said: Local<Option<bool>>) {
     let switch = world.resource::<LatencyReduction>();
     let on = switch.active();
-    if *said == Some(on) || (said.is_none() && !on) {
-        *said = Some(on);
+    if *said == Some(on) {
         return;
     }
     *said = Some(on);
-    let how = technique(world).unwrap_or("not available on this GPU");
     let why = if switch.by_frame_generation && !switch.on { ", with frame generation" } else { "" };
-    info!("latency reduction: {} ({how}{why})", if on { "on" } else { "off" });
+    if let Some(how) = technique(world) {
+        info!("latency reduction: {} ({how}{why})", if on { "on" } else { "off" });
+    } else if on {
+        info!("latency reduction: on (not available on this GPU{why}); switch only, no driver pacing");
+    }
 }
 
 #[cfg(test)]
@@ -342,6 +357,40 @@ mod tests {
     use super::*;
     use ash::vk::Handle;
     use std::sync::Mutex;
+
+    /// Run the release wrapper against a stand-in, without starting Vulkan or changing the
+    /// test process's environment. The layer request must not add a latency switch.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mesa_layer_is_opt_in_and_respects_explicit_choices() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("nvforever");
+        std::fs::write(&game, r#"#!/bin/sh
+[ "$#" = 6 ] && [ "$5" = --data ] && [ "$6" = "game folder" ] || exit 1
+printf '%s' "${ENABLE_LAYER_MESA_ANTI_LAG-unset}:${DISABLE_LAYER_MESA_ANTI_LAG-unset}"
+"#).unwrap();
+        std::fs::set_permissions(&game, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let run = |opt_in: &str, overrides: &[(&str, &str)]| {
+            let output = std::process::Command::new("sh")
+                .args(["-c", include_str!("../../../tools/release/nvforever.sh"), "./nvforever.sh", "--data", "game folder"])
+                .current_dir(dir.path())
+                .env_remove("ENABLE_LAYER_MESA_ANTI_LAG")
+                .env_remove("DISABLE_LAYER_MESA_ANTI_LAG")
+                .env("NVF_MESA_ANTI_LAG", opt_in)
+                .envs(overrides.iter().copied())
+                .output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_eq!(run("0", &[]), "unset:unset");
+        assert_eq!(run("1", &[]), "1:unset");
+        assert_eq!(run("1", &[("ENABLE_LAYER_MESA_ANTI_LAG", "0")]), "0:unset");
+        assert_eq!(run("1", &[("ENABLE_LAYER_MESA_ANTI_LAG", "")]), ":unset");
+        assert_eq!(run("1", &[("DISABLE_LAYER_MESA_ANTI_LAG", "1")]), "unset:1");
+        assert_eq!(run("0", &[("ENABLE_LAYER_MESA_ANTI_LAG", "1")]), "1:unset");
+    }
 
     /// The Vulkan layouts on 64-bit targets [documented: vk.xml member order and C alignment].
     #[test]

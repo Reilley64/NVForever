@@ -9,4 +9,16 @@
 here=$(cd "$(dirname "$0")" && pwd)
 : "${NVF_PLAY_SCRIPT_FUNCTIONS:=$here/schemas/script/functions.json}"
 export NVF_PLAY_SCRIPT_FUNCTIONS
+
+# NVF_MESA_ANTI_LAG=1 ./nvforever.sh requests Mesa's implicit Vulkan layer for this
+# game only, before Vulkan starts. Leave explicit Mesa choices (even empty) alone.
+# The loader handles discovery and layer filters. Settings > Graphics > Latency
+# reduction still decides whether to pace frames; this does not change the setting.
+if [ "${NVF_MESA_ANTI_LAG-}" = 1 ] &&
+   [ -z "${ENABLE_LAYER_MESA_ANTI_LAG+x}" ] &&
+   [ -z "${DISABLE_LAYER_MESA_ANTI_LAG+x}" ] &&
+   [ "$(uname -s)" = Linux ]; then
+    export ENABLE_LAYER_MESA_ANTI_LAG=1
+fi
+
 exec "$here/nvforever" --esm-schema "$here/schemas/fnv" --nif-schema "$here/schemas/nif" "$@"
