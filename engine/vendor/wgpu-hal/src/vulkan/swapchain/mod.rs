@@ -10,6 +10,8 @@ pub use native::{
 };
 
 mod native;
+#[cfg(target_os = "linux")]
+pub(super) mod timing;
 
 /// Win32 `HWND`, handed to a Win32 [`NativeSurface`] at construction so it can
 /// build its [`DxgiHdrSource`](crate::auxil::dxgi::hdr::DxgiHdrSource) for the

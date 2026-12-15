@@ -30,6 +30,8 @@ pub mod conv;
 mod descriptor;
 mod device;
 mod drm;
+#[cfg(target_os = "linux")]
+mod host_copy;
 mod instance;
 mod sampler;
 mod semaphore_list;
@@ -629,6 +631,10 @@ impl Drop for DeviceShared {
     reason = "needs work to not be disastrously verbose"
 )]
 pub struct Device {
+    #[cfg(target_os = "linux")]
+    host_copy: Option<ext::host_image_copy::Device>,
+    #[cfg(target_os = "linux")]
+    present_timing: Option<swapchain::timing::Functions>,
     mem_allocator: Mutex<gpu_allocator::vulkan::Allocator>,
     desc_allocator: Mutex<descriptor::DescriptorAllocator>,
     valid_ash_memory_types: u32,

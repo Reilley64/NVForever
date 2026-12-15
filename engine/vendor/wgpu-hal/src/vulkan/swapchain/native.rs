@@ -284,6 +284,20 @@ impl Surface for NativeSurface {
             info = info.push_next(&mut format_list_info);
         }
 
+        #[cfg(target_os = "linux")]
+        let (result, timing) = unsafe {
+            super::timing::create_swapchain(
+                device.present_timing,
+                device.shared.physical_device,
+                device.shared.raw.handle(),
+                info,
+                |info| {
+                    profiling::scope!("vkCreateSwapchainKHR");
+                    functor.create_swapchain(info, None)
+                },
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
         let result = {
             profiling::scope!("vkCreateSwapchainKHR");
             unsafe { functor.create_swapchain(&info, None) }
@@ -357,6 +371,8 @@ impl Surface for NativeSurface {
             next_acquire_index: 0,
             present_semaphores,
             next_present_time: None,
+            #[cfg(target_os = "linux")]
+            timing,
         }))
     }
 
@@ -423,6 +439,8 @@ pub(crate) struct NativeSwapchain {
     /// This must only be set if [`wgt::Features::VULKAN_GOOGLE_DISPLAY_TIMING`] is enabled, and
     /// so the VK_GOOGLE_display_timing extension is present.
     next_present_time: Option<vk::PresentTimeGOOGLE>,
+    #[cfg(target_os = "linux")]
+    timing: Option<super::timing::Timing>,
 }
 
 impl Drop for NativeSwapchain {
@@ -664,11 +682,23 @@ impl Swapchain for NativeSwapchain {
             vk_info
         };
 
-        let suboptimal = {
+        let submit = |info: &vk::PresentInfoKHR<'_>| {
             profiling::scope!("vkQueuePresentKHR");
-            unsafe { self.functor.queue_present(queue.raw, &vk_info) }
-                .map_err(map_present_error)?
+            unsafe { self.functor.queue_present(queue.raw, info) }
         };
+        #[cfg(target_os = "linux")]
+        let result = unsafe {
+            super::timing::present(
+                &mut self.timing,
+                self.device.raw.handle(),
+                self.raw,
+                vk_info,
+                submit,
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
+        let result = submit(&vk_info);
+        let suboptimal = result.map_err(map_present_error)?;
         if suboptimal {
             // We treat `VK_SUBOPTIMAL_KHR` as `VK_SUCCESS` on Android.
             // On Android 10+, libvulkan's `vkQueuePresentKHR` implementation returns `VK_SUBOPTIMAL_KHR` if not doing pre-rotation
@@ -1009,6 +1039,8 @@ pub fn map_acquire_next_image_error(error: vk::Result) -> crate::SurfaceError {
 /// instead of `DeviceError::Unexpected`.
 pub fn map_present_error(error: vk::Result) -> crate::SurfaceError {
     match error {
+        #[cfg(target_os = "linux")]
+        super::timing::QUEUE_FULL => crate::SurfaceError::Outdated,
         vk::Result::ERROR_OUT_OF_DATE_KHR
         | vk::Result::ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT => crate::SurfaceError::Outdated,
         vk::Result::ERROR_SURFACE_LOST_KHR => crate::SurfaceError::Lost,
