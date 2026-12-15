@@ -358,6 +358,8 @@ impl FaceGenCache {
 /// `Egt::offset` for the symmetric coefficients `fgts`, one plane per colour: the same
 /// sums, in an order the compiler can vectorise (a 256 × 256 face file has 50 modes).
 fn offset_planes(egt: &Egt, fgts: &[f64]) -> [Vec<f32>; 3] {
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
     let n = egt.rows * egt.columns;
     let mut planes = [vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]];
     for (m, (scale, img)) in egt.modes.iter().enumerate().take(egt.symmetric) {
@@ -365,13 +367,33 @@ fn offset_planes(egt: &Egt, fgts: &[f64]) -> [Vec<f32>; 3] {
         if w == 0.0 {
             continue;
         }
-        for (plane, channel) in planes.iter_mut().zip(img) {
-            for (o, &v) in plane.iter_mut().zip(channel) {
-                *o += w * f32::from(v);
-            }
+        // Keep non-finite products on the portable path too: when adding two NaNs,
+        // different instructions may choose different payloads. An i8 has magnitude ≤ 128.
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 && w.abs() <= f32::MAX / 128.0 {
+            // SAFETY: the runtime check above covers the only extra target feature.
+            unsafe { add_mode_avx2(&mut planes, img, w) };
+            continue;
         }
+        add_mode(&mut planes, img, w);
     }
     planes
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn add_mode_avx2(planes: &mut [Vec<f32>; 3], img: &[Vec<i8>; 3], w: f32) {
+    add_mode(planes, img, w);
+}
+
+// Inline the same loop into both paths. Vectorise across pixels, never modes.
+#[inline(always)]
+fn add_mode(planes: &mut [Vec<f32>; 3], img: &[Vec<i8>; 3], w: f32) {
+    for (plane, channel) in planes.iter_mut().zip(img) {
+        for (o, &v) in plane.iter_mut().zip(channel) {
+            *o += w * f32::from(v);
+        }
+    }
 }
 
 /// The texture holding a FaceGen offset (`rows` × `columns` colour offsets per plane, the
@@ -379,11 +401,24 @@ fn offset_planes(egt: &Egt, fgts: &[f64]) -> [Vec<f32>; 3] {
 /// which keep an offset of the observed −60…+20 units (actors.md §4) to 1/32 of a unit.
 /// `Err`: sizes the GPU would refuse (a broken file).
 fn offset_image(columns: usize, rows: usize, planes: &[Vec<f32>; 3]) -> Result<Image, String> {
-    let n = rows * columns;
-    let mut data = Vec::with_capacity(n * 8);
-    for ((&r, &g), &b) in planes[0].iter().zip(&planes[1]).zip(&planes[2]).take(n) {
-        for v in [r, g, b, 0.0] {
-            data.extend_from_slice(&half::f16::from_f32(v).to_le_bytes());
+    use half::slice::HalfFloatSliceExt;
+
+    // Convert contiguous planes in small batches (half uses F16C where available).
+    // Leave alpha at +0 and any short input short for checked_image to reject.
+    const BLOCK: usize = 128;
+    let n = planes.iter().map(Vec::len).fold(rows * columns, usize::min);
+    let mut data = vec![0; n * 8];
+    let mut rgb = [[half::f16::ZERO; BLOCK]; 3];
+    for (block, pixels) in data.as_chunks_mut::<8>().0.chunks_mut(BLOCK).enumerate() {
+        let start = block * BLOCK;
+        let len = pixels.len();
+        for (dst, src) in rgb.iter_mut().zip(planes) {
+            dst[..len].convert_from_f32_slice(&src[start..start + len]);
+        }
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            pixel[..2].copy_from_slice(&rgb[0][i].to_le_bytes());
+            pixel[2..4].copy_from_slice(&rgb[1][i].to_le_bytes());
+            pixel[4..6].copy_from_slice(&rgb[2][i].to_le_bytes());
         }
     }
     let side = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
@@ -548,16 +583,34 @@ mod tests {
     /// The planes hold `Egt::offset`'s sums.
     #[test]
     fn planes_match_egt_offset() {
-        let n = 12;
+        let n = 17 * 17; // Several vector widths plus an odd tail.
         let image = |seed: i32| -> [Vec<i8>; 3] { std::array::from_fn(|k| (0..n).map(|i| ((i * 7 + seed * 13 + k as i32 * 29) % 255 - 127) as i8).collect()) };
-        let egt = Egt { rows: 3, columns: 4, symmetric: 3, asymmetric: 0, basis_version: 0, modes: vec![(0.5, image(1)), (0.25, image(2)), (1.5, image(3))] };
-        let fgts = [1.0, -2.0, 0.75];
+        let egt = Egt { rows: 17, columns: 17, symmetric: 3, asymmetric: 0, basis_version: 0, modes: vec![(0.5, image(1)), (0.25, image(2)), (1.5, image(3))] };
+        let fgts = [1.1, -2.2, 0.73];
         let planes = offset_planes(&egt, &fgts);
         for (i, o) in egt.offset(&fgts, &[]).iter().enumerate() {
             for k in 0..3 {
-                assert!((planes[k][i] - o[k]).abs() < 1e-4);
+                assert_eq!(planes[k][i].to_bits(), o[k].to_bits());
             }
         }
+    }
+
+    #[test]
+    fn offset_bytes_match_scalar_half_packing() {
+        // Two blocks and an odd tail. Include signed zero, a subnormal, ties and overflow.
+        let (columns, rows) = (89, 3);
+        let n = columns * rows;
+        let mut planes: [Vec<f32>; 3] = std::array::from_fn(|k| {
+            (0..n).map(|i| (i as f32 - 73.0) / (k + 3) as f32).collect()
+        });
+        planes[0][..5].copy_from_slice(&[-0.0, 2.0f32.powi(-24), 1.0 + 1.0 / 2048.0, 1.0 + 3.0 / 2048.0, -65536.0]);
+        let mut expected = Vec::new();
+        for ((&r, &g), &b) in planes[0].iter().zip(&planes[1]).zip(&planes[2]) {
+            for v in [r, g, b, 0.0] {
+                expected.extend_from_slice(&half::f16::from_f32(v).to_le_bytes());
+            }
+        }
+        assert_eq!(offset_image(columns, rows, &planes).unwrap().data.unwrap(), expected);
     }
 
     #[test]
