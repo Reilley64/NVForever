@@ -513,12 +513,10 @@ pub fn prepare(
         return;
     };
     let request = view.bypass_change_detection().browser_request.take();
-    if pip.open() && pip.page == Page::Stats && !held {
-        let key = |k| mem.page == Some((pip.tab(), pip.frame)) && input.keys.just_pressed(k);
-        if pip.tab() == 0 && (request == Some(Spot::Browse) || key(KeyCode::KeyP)) {
-            pip.browse_perks(true);
-        } else if pip.perk_browser && (request == Some(Spot::Browse) || key(KeyCode::Escape)) {
-            pip.browse_perks(false);
+    if pip.open() && pip.page == Page::Stats && pip.tab() == 3 && !held {
+        let key = if pip.perk_browser { KeyCode::Escape } else { KeyCode::KeyP };
+        if request == Some(Spot::Browse) || (mem.page == Some((pip.tab(), pip.frame)) && input.keys.just_pressed(key)) {
+            pip.perk_browser = !pip.perk_browser;
         }
     }
     let browser_changed = view.browsing != pip.perk_browser;

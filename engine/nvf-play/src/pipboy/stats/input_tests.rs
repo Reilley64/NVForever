@@ -59,20 +59,20 @@ fn input_app(status: usize, tab: usize) -> App {
 }
 
 #[test]
-fn perk_browser_is_status_only_and_back_keeps_the_pipboy_open() {
+fn perk_browser_is_perks_only_and_back_keeps_the_owned_tab_open() {
     let press = |app: &mut App, k| {
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(k);
         app.update();
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset(k);
     };
-    for tab in 1..5 {
+    for tab in [0, 1, 2, 4] {
         let mut app = input_app(0, tab);
         press(&mut app, KeyCode::KeyP);
         let pip = app.world().resource::<PipBoy>();
         assert!(!pip.perk_browser);
         assert_eq!(pip.tab(), tab);
     }
-    let mut app = input_app(1, 0);
+    let mut app = input_app(0, 3);
     app.init_resource::<super::super::repair::PipRepair>()
         .init_resource::<super::super::item_mod::PipItemMod>()
         .add_message::<crate::menu::MenuInput>()
@@ -83,8 +83,7 @@ fn perk_browser_is_status_only_and_back_keeps_the_pipboy_open() {
     press(&mut app, KeyCode::Escape);
     let pip = app.world().resource::<PipBoy>();
     assert!(!pip.perk_browser);
-    assert_eq!(pip.tab(), 0);
-    assert_eq!(app.world().resource::<StatsView>().status, 1);
+    assert_eq!(pip.tab(), 3);
     assert!(app.world().resource::<Messages<crate::menu::MenuInput>>().is_empty());
 }
 

@@ -354,7 +354,7 @@ pub struct PipBoy {
     pub frame: Frame,
     /// Each page's tab (0 to 4).
     pub tabs: [usize; 3],
-    /// Status opened the read-only perk list in place of the owned-perks tab.
+    /// Show the read-only perk browser instead of the player's owned perks.
     pub perk_browser: bool,
     /// The view before the Pip-Boy came up, given back when it is down.
     saved_pov: Option<Pov>,
@@ -492,9 +492,7 @@ impl PipBoy {
     /// Go down: on from `Hit` (from where it got to, if it was still coming up
     /// [design]).
     pub fn lower(&mut self) {
-        if self.perk_browser {
-            self.browse_perks(false);
-        }
+        self.perk_browser = false;
         if self.frame == Frame::Screen && self.shown() {
             (self.phase, self.clip_time) = (Phase::Down, 0.0);
             return;
@@ -506,20 +504,9 @@ impl PipBoy {
         }
     }
 
-    pub fn browse_perks(&mut self, open: bool) {
-        self.perk_browser = open;
-        self.tabs[Page::Stats.index()] = if open { 3 } else { 0 };
-    }
-
     /// Show a page, or step a page's tab.
     pub fn apply(&mut self, input: PipBoyInput) {
-        if self.perk_browser {
-            if matches!(input, PipBoyInput::Page(_)) {
-                self.browse_perks(false);
-            } else {
-                self.perk_browser = false;
-            }
-        }
+        self.perk_browser = false;
         match input {
             PipBoyInput::Page(p) => self.page = p,
             PipBoyInput::Tab(t) => self.tabs[self.page.index()] = t.min(4),

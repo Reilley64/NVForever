@@ -1193,6 +1193,8 @@ pub struct MenuAt {
 pub const HELP_PAGE: usize = 100;
 /// The STATS page's status tab on its RAD view (`crate::pipboy::stats::StatsView`).
 pub const STATS_RAD: usize = 10;
+/// The Perks tab's browser uses the same stick press to tag, not open.
+pub const STATS_PERK_BROWSER: usize = 11;
 /// The caravan screen's pages: its stages (`crate::caravan::Stage`).
 pub const CARAVAN_BET: usize = 0;
 pub const CARAVAN_DECK: usize = 1;
@@ -1265,8 +1267,12 @@ impl MenuPages<'_> {
             // (the container's D-pad changes the category) [design, #1827].
             || self.quantity_open();
         let tab = if help { HELP_PAGE } else { self.pip.as_ref().map_or(0, |p| p.tab()) };
-        let rad = code == Some(fnv_game::game::menus::STATS) && tab == 0 && self.stats.as_ref().is_some_and(|s| s.status == 1);
-        MenuAt { code, tab: if rad { STATS_RAD } else { tab } }
+        let tab = match (code, tab) {
+            (Some(fnv_game::game::menus::STATS), 0) if self.stats.as_ref().is_some_and(|s| s.status == 1) => STATS_RAD,
+            (Some(fnv_game::game::menus::STATS), 3) if self.pip.as_ref().is_some_and(|p| p.perk_browser) => STATS_PERK_BROWSER,
+            _ => tab,
+        };
+        MenuAt { code, tab }
     }
 }
 
@@ -1340,9 +1346,10 @@ pub fn menu_buttons(at: MenuAt) -> &'static [(GamepadButton, KeyCode)] {
         // General/Reputation switch X on the General tab.
         // [design] CND's existing West -> KeyX mapping cycles the chosen limb.
         // The status tab's RAD view: RadAway A, Rad-X X.
-        menus::STATS if at.tab == STATS_RAD => &[(RightThumb, KeyP), (South, KeyA), (West, KeyX), (LeftTrigger2, F3), (RightTrigger2, F2)],
-        menus::STATS if at.tab == 0 => &[(RightThumb, KeyP), (South, KeyS), (North, KeyE), (West, KeyX), (LeftTrigger2, F3), (RightTrigger2, F2)],
-        menus::STATS if at.tab == 3 => &[(RightThumb, KeyT), (LeftTrigger2, F3), (RightTrigger2, F2)],
+        menus::STATS if at.tab == STATS_RAD => &[(South, KeyA), (West, KeyX), (LeftTrigger2, F3), (RightTrigger2, F2)],
+        menus::STATS if at.tab == 0 => &[(South, KeyS), (North, KeyE), (West, KeyX), (LeftTrigger2, F3), (RightTrigger2, F2)],
+        menus::STATS if at.tab == 3 => &[(RightThumb, KeyP), (LeftTrigger2, F3), (RightTrigger2, F2)],
+        menus::STATS if at.tab == STATS_PERK_BROWSER => &[(RightThumb, KeyT), (LeftTrigger2, F3), (RightTrigger2, F2)],
         menus::STATS if at.tab == 4 => &[(West, KeyR), (LeftTrigger2, F3), (RightTrigger2, F2)],
         menus::STATS => &[(LeftTrigger2, F3), (RightTrigger2, F2)],
         // map_menu.xml: the Challenges toggle Y (R on the Notes tab); each page's X button
@@ -2038,8 +2045,11 @@ mod tests {
         assert!(menu_buttons(at(menus::INVENTORY, 0)).iter().all(|(b, _)| *b != West));
         assert!(menu_buttons(at(crate::script::MENU_CONTAINER, 0)).contains(&(West, KeyCode::KeyR)));
         assert!(menu_buttons(at(menus::BARTER, 0)).contains(&(West, KeyCode::KeyA)));
-        assert_eq!(menu_key_at(GamepadButton::RightThumb, at(menus::STATS, 0)), Some(KeyCode::KeyP));
-        assert_eq!(menu_key_at(GamepadButton::RightThumb, at(menus::STATS, 3)), Some(KeyCode::KeyT));
+        for tab in [0, STATS_RAD, 1, 2, 4] {
+            assert_ne!(menu_key_at(RightThumb, at(menus::STATS, tab)), Some(KeyCode::KeyP));
+        }
+        assert_eq!(menu_key_at(RightThumb, at(menus::STATS, 3)), Some(KeyCode::KeyP));
+        assert_eq!(menu_key_at(RightThumb, at(menus::STATS, STATS_PERK_BROWSER)), Some(KeyCode::KeyT));
         assert_eq!(menu_key_at(GamepadButton::RightThumb, at_menu(menus::LEVEL_UP)), Some(KeyCode::KeyT));
         assert!(menu_buttons(at(menus::STATS, 4)).contains(&(West, KeyCode::KeyR)));
         // The triggers step the Pip-Boy's pages, round from DATA to STATS.
