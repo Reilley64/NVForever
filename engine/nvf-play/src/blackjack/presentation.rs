@@ -127,7 +127,9 @@ mod tests {
         app.world_mut().resource_mut::<BlackjackScreen>().0.as_mut().unwrap().coop = Some(Coop::new(1, 0));
         app.update();
         assert_eq!(*app.world().resource::<Presentation>(), Presentation::default());
-        app.world_mut().resource_mut::<BlackjackScreen>().0 = Some(session());
+        let mut reopened = session();
+        reopened.table_ref = Some(fnv_sim::FormId(43));
+        app.world_mut().resource_mut::<BlackjackScreen>().0 = Some(reopened);
         app.update();
         let v = app.world().resource::<Presentation>();
         assert_eq!((v.enabled, v.third_person, v.focus), (true, false, 0));
