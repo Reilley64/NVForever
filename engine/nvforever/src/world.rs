@@ -1363,7 +1363,10 @@ impl ReadAhead {
     fn admit_listing(&mut self, class: ReadClass, now: std::time::Instant) -> bool {
         if class == ReadClass::Far {
             if let Some(next) = &mut self.next_far {
-                if now < *next {
+                // A listing fans out into texture decodes and GPU uploads.
+                // Let the visible row finish first. Bound the extra delay
+                // even if a busy queue never goes empty.
+                if now < *next || (self.spawn_pending && now.duration_since(*next) < std::time::Duration::from_millis(340)) {
                     return false;
                 }
                 *next = now + std::time::Duration::from_millis(65);
@@ -3939,6 +3942,18 @@ pub(crate) mod tests {
         assert_eq!(ahead.world, 2);
         assert!(ahead.listed.is_empty());
         assert!(ahead.waiting.is_empty());
+    }
+
+    #[test]
+    fn speculative_reads_yield_to_unfinished_cells_but_cannot_starve() {
+        let now = std::time::Instant::now();
+        let mut ahead = ReadAhead { spawn_pending: true, next_far: Some(now), ..default() };
+        assert!(!ahead.admit_listing(ReadClass::Far, now));
+        assert!(ahead.admit_listing(ReadClass::Now, now));
+        assert!(ahead.admit_listing(ReadClass::Near, now));
+        assert!(ahead.admit_listing(ReadClass::Far, now + std::time::Duration::from_millis(340)));
+        ahead.spawn_pending = false;
+        assert!(ahead.admit_listing(ReadClass::Far, now + std::time::Duration::from_millis(405)));
     }
 
     #[test]
