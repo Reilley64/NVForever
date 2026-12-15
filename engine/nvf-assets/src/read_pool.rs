@@ -39,6 +39,17 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
+// Installed by nvforever before pool creation, never by a viewer or a test. Only
+// on_thread_spawn runs the hook: the caller building the pool must keep its affinity.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+static WORKER_PLACEMENT: OnceLock<fn(usize)> = OnceLock::new();
+
+/// Run the game's Linux placement policy on each new read worker, with the actual pool size.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn set_worker_placement(place: fn(usize)) {
+    let _ = WORKER_PLACEMENT.set(place);
+}
+
 /// The pool, made on first use (a viewer or a test needs no plugin for it).
 pub fn read_pool() -> &'static TaskPool {
     static POOL: OnceLock<TaskPool> = OnceLock::new();
@@ -46,7 +57,13 @@ pub fn read_pool() -> &'static TaskPool {
         let aid = std::env::var("NVF_PLAY_TEST_READ_THREADS").ok();
         let threads = thread_count(aid.as_deref(), available_parallelism());
         bevy::log::info!("read pool threads: {threads}");
-        TaskPoolBuilder::new().num_threads(threads).thread_name("NVF Read Pool".to_string()).build()
+        let builder = TaskPoolBuilder::new().num_threads(threads).thread_name("NVF Read Pool".to_string());
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let builder = match WORKER_PLACEMENT.get() {
+            Some(&place) => builder.on_thread_spawn(move || place(threads)),
+            None => builder,
+        };
+        builder.build()
     })
 }
 
