@@ -571,8 +571,14 @@ pub fn read_ahead(
     }
     let Some(aw) = actor_world.as_deref().filter(|_| !ahead.off) else { return };
     let t0 = Instant::now();
-    // Above 60 fps a frame gets the same share of itself (stream_pace.rs).
-    let budget = if unseen { PREPARE_BUDGET } else { pace.time(PREPARE_BUDGET) };
+    // A visible actor's requests share this FIFO with ring preparation. Keep
+    // the full original slice while a drawer waits, without reordering jobs.
+    let budget = if unseen {
+        PREPARE_BUDGET
+    } else {
+        let urgent = !ahead.wanted.is_empty() || !ahead.anims_wanted.is_empty();
+        pace.queued_time(crate::stream_pace::Queue::Actors, PREPARE_BUDGET, !ahead.jobs.is_empty(), urgent)
+    };
     let _spending = (!unseen).then(|| pace.spending());
     let ahead = &mut *ahead;
     // [design] #2956 follow-up: each cell's actors are read from the load order's

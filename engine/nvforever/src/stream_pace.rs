@@ -37,10 +37,17 @@
 //!
 //! `NVF_STREAM_PACE=0` keeps the budgets as they were at every frame rate, to compare;
 //! `NVF_STREAM_PACE=scale` follows the frame rate without the shared allowance.
+//!
+//! `NVF_STREAM_PACE=adaptive` [design, experimental] instead shares a fraction of
+//! recent non-streaming *update* time at every cadence. Sample First..Last before
+//! the limiter and presentation, not the interval between frames: even a spinning
+//! limiter isn't work. These are elapsed main-schedule costs, not OS thread ticks.
+//! Demand ages in real time; urgent work keeps its original slice. Neither changes
+//! the render settings, the limiter or the order of the queues.
 //! This is not a behaviour of the original game.
 use bevy::prelude::*;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 /// [design] The frame length the budgets were chosen against.
 pub const REFERENCE_FRAME: f32 = 1.0 / 60.0;
@@ -76,17 +83,38 @@ pub fn scale_for(own: f32) -> f32 {
     (own / REFERENCE_FRAME).clamp(LEAST_SCALE, 1.0)
 }
 
-/// What follows the frame rate: nothing, each budget, or each budget and the frame's
-/// shared allowance.
+/// [design] Divide the allowance in proportion to the four nominal time slices
+/// (spawn, model admission, actors, LOD). A floor keeps even late jobs moving.
+const TIMED_WORK: f32 = (3.0 + 2.0 + 4.0 + 4.0) / 1000.0;
+/// Restore a continuously backlogged queue's full slice well before a cell's
+/// read-ahead timeout. This is queue age, not a frame deadline.
+const AGE_SECS: f32 = 0.5;
+
+#[derive(Clone, Copy)]
+pub enum Queue { Models, Cells, Staged, Actors }
+
+#[derive(Default)]
+struct Adaptive {
+    start: Option<Instant>,
+    update: Option<Duration>,
+    pending: AtomicU8,
+    ages: [f32; 4],
+    urgent: AtomicU64,
+    aged: AtomicU64,
+    allowance_secs: f64,
+    over: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode { Off, Scale, Shared }
+pub enum Mode { Off, Scale, Shared, Adaptive }
 
 impl Mode {
-    /// `NVF_STREAM_PACE`: `0` off, `scale` without the shared allowance, else both.
+    /// `NVF_STREAM_PACE`: keep the original shared policy unless explicitly overridden.
     fn parse(value: Option<&str>) -> Self {
         match value.map(str::trim) {
             Some("0") => Self::Off,
             Some("scale") => Self::Scale,
+            Some("adaptive") => Self::Adaptive,
             _ => Self::Shared,
         }
     }
@@ -95,6 +123,7 @@ impl Mode {
             Self::Off => "off (NVF_STREAM_PACE=0)",
             Self::Scale => "on, each budget alone (NVF_STREAM_PACE=scale)",
             Self::Shared => "on",
+            Self::Adaptive => "adaptive",
         }
     }
 }
@@ -102,6 +131,8 @@ impl Mode {
 #[derive(Resource)]
 pub struct StreamPace {
     mode: Mode,
+    adaptive: Adaptive,
+    spent_secs: f64,
     scale: f32,
     /// What the jobs may take together this frame; `None`: no shared allowance.
     allowance: Option<Duration>,
@@ -137,7 +168,7 @@ impl Default for StreamPace {
 
 impl StreamPace {
     pub fn new(mode: Mode) -> Self {
-        Self { mode, scale: 1.0, share: FRAME_SHARE, allowance: None, held_back: AtomicBool::new(false), capped: 0, own: [0.0; WINDOW], raw: [0.0; WINDOW], next: 0, filled: 0, spent: AtomicU64::new(0), frames: 0, scaled: 0, scale_sum: 0.0, least: 1.0 }
+        Self { mode, adaptive: Adaptive::default(), spent_secs: 0.0, scale: 1.0, share: FRAME_SHARE, allowance: None, held_back: AtomicBool::new(false), capped: 0, own: [0.0; WINDOW], raw: [0.0; WINDOW], next: 0, filled: 0, spent: AtomicU64::new(0), frames: 0, scaled: 0, scale_sum: 0.0, least: 1.0 }
     }
 
     /// What is left of the frame's shared allowance (`None`: there is none).
@@ -145,7 +176,7 @@ impl StreamPace {
         self.allowance.map(|a| a.saturating_sub(Duration::from_nanos(self.spent.load(Ordering::Relaxed))))
     }
 
-    /// The share of a budget this frame gets: 1 at 60 fps or less, down to [`LEAST_SCALE`].
+    /// The share of a budget this frame gets before sharing and queue ageing.
     #[cfg(test)]
     pub fn scale(&self) -> f32 { self.scale }
 
@@ -160,6 +191,30 @@ impl StreamPace {
             }
             _ => own,
         }
+    }
+
+    /// A queue with demand now and in preceding updates gets a growing minimum
+    /// slice, not a larger shared pot. Don't charge urgent work twice: give it the
+    /// original local budget, then count its actual time against later jobs.
+    pub fn queued_time(&self, queue: Queue, budget: Duration, pending: bool, urgent: bool) -> Duration {
+        if self.mode != Mode::Adaptive || self.allowance.is_none() {
+            return self.time(budget);
+        }
+        if urgent {
+            self.adaptive.urgent.fetch_add(1, Ordering::Relaxed);
+            return budget;
+        }
+        let slice = self.time(budget);
+        if !pending {
+            return slice;
+        }
+        let index = queue as usize;
+        self.adaptive.pending.fetch_or(1 << index, Ordering::Relaxed);
+        let floor = budget.mul_f32(self.adaptive.ages[index] / AGE_SECS);
+        if floor > slice {
+            self.adaptive.aged.fetch_add(1, Ordering::Relaxed);
+        }
+        floor.max(slice)
     }
 
     /// A count budget for this frame, at least 1: the job's own at this frame rate, or
@@ -187,6 +242,19 @@ impl StreamPace {
     /// do not apply there, and its frames say nothing of the frame rate).
     pub fn frame(&mut self, frame: f32, held: bool) {
         let spent = Duration::from_nanos(self.spent.swap(0, Ordering::Relaxed)).as_secs_f32();
+        if self.mode == Mode::Adaptive {
+            // Only wall age includes inter-frame waits. Neither those waits nor
+            // streaming work can buy additional shared time.
+            let pending = self.adaptive.pending.swap(0, Ordering::Relaxed);
+            for (i, age) in self.adaptive.ages.iter_mut().enumerate() {
+                *age = if !held && pending & (1 << i) != 0 && frame.is_finite() {
+                    (*age + frame.clamp(0.0, LONGEST_FRAME)).min(AGE_SECS)
+                } else {
+                    0.0
+                };
+            }
+        }
+        let update = self.adaptive.update.take();
         if held {
             // Behind a loading screen the jobs get their whole budgets, not the gameplay
             // frames' scale and allowance from before it; the median is kept for after.
@@ -195,23 +263,34 @@ impl StreamPace {
             self.allowance = None;
             return;
         }
+        let adaptive = self.mode == Mode::Adaptive;
+        let frame = if adaptive { update.unwrap_or_default().as_secs_f32() } else { frame };
         if !(frame > 0.0 && frame <= LONGEST_FRAME) {
             self.held_back.store(false, Ordering::Relaxed);
             return;
         }
+        self.spent_secs += f64::from(spent);
         self.own[self.next] = (frame - spent).max(0.0);
         self.raw[self.next] = frame;
         self.next = (self.next + 1) % WINDOW;
         self.filled = (self.filled + 1).min(WINDOW);
         self.capped += u64::from(self.held_back.swap(false, Ordering::Relaxed));
-        // Until half the window is in, the budgets are what they were; and at about 60 fps
-        // or less, judged by the whole frames ([`PACED_BELOW`]).
-        let paced = self.mode != Mode::Off && self.filled >= WINDOW / 2 && median(&self.raw[..self.filled]) < REFERENCE_FRAME * PACED_BELOW;
         let own = median(&self.own[..self.filled]);
-        self.scale = if paced { scale_for(own) } else { 1.0 };
-        // Only while paced: at 60 fps half the frame (8.3 ms) is less than the budgets' sum
-        // (13 ms) and would hold jobs back that were whole before.
-        self.allowance = (self.mode == Mode::Shared && paced && self.scale < 1.0).then(|| Duration::from_secs_f32(own * self.share));
+        if adaptive {
+            if let Some(previous) = self.allowance {
+                self.adaptive.over += u64::from(spent > previous.as_secs_f32());
+            }
+            let slice = own * self.share;
+            self.adaptive.allowance_secs += f64::from(slice);
+            self.allowance = Some(Duration::from_secs_f32(slice));
+            self.scale = (slice / TIMED_WORK).clamp(LEAST_SCALE, 1.0);
+        } else {
+            // Original policy: whole budgets while the window fills or while
+            // the raw frame is at least as long as the pacing threshold.
+            let paced = self.mode != Mode::Off && self.filled >= WINDOW / 2 && median(&self.raw[..self.filled]) < REFERENCE_FRAME * PACED_BELOW;
+            self.scale = if paced { scale_for(own) } else { 1.0 };
+            self.allowance = (self.mode == Mode::Shared && paced && self.scale < 1.0).then(|| Duration::from_secs_f32(own * self.share));
+        }
         self.frames += 1;
         self.scaled += u64::from(self.scale < 1.0);
         self.scale_sum += f64::from(self.scale);
@@ -220,9 +299,17 @@ impl StreamPace {
 
     fn summary(&self) -> String {
         let mean = if self.frames > 0 { self.scale_sum / self.frames as f64 } else { 1.0 };
+        let ms = 1000.0 / self.frames.max(1) as f64;
+        let policy = if self.mode == Mode::Adaptive {
+            format!("update share {:.2}, mean allowance {:.2} ms, over in {}, urgent slices {}, age boosts {}",
+                self.share, self.adaptive.allowance_secs * ms, self.adaptive.over,
+                self.adaptive.urgent.load(Ordering::Relaxed), self.adaptive.aged.load(Ordering::Relaxed))
+        } else {
+            format!("{} fps reference, least share {LEAST_SCALE}", (1.0 / REFERENCE_FRAME).round())
+        };
         format!(
-            "stream pace summary: {} ({} fps reference, least share {LEAST_SCALE}); {} frames, budgets scaled in {} (mean share {mean:.2}, least {:.2}), a job held to the frame's allowance in {}",
-            self.mode.name(), (1.0 / REFERENCE_FRAME).round(), self.frames, self.scaled, self.least, self.capped,
+            "stream pace summary: {} ({policy}); {} frames, streaming mean {:.2} ms, budgets scaled in {} (mean share {mean:.2}, least {:.2}), a job held to the frame's allowance in {}",
+            self.mode.name(), self.frames, self.spent_secs * ms, self.scaled, self.least, self.capped,
         )
     }
 }
@@ -250,9 +337,26 @@ impl Drop for Spending<'_> {
 }
 
 /// `First`: the pace for this frame, from the frame before.
-pub fn follow(time: Res<Time<Real>>, mut pace: ResMut<StreamPace>, loading: Option<Res<nvf_play::loading::Loading>>) {
-    let held = loading.is_some_and(|l| l.unseen_frames());
+pub fn follow(
+    time: Res<Time<Real>>, mut pace: ResMut<StreamPace>, loading: Option<Res<nvf_play::loading::Loading>>,
+    staged: Option<Res<nvf_play::seamless::Staged>>, streamer: Option<Res<crate::world::Streamer>>,
+) {
+    let held = loading.is_some_and(|l| l.unseen_frames())
+        || (pace.mode == Mode::Adaptive && (staged.is_some_and(|s| s.holds_world()) || streamer.is_some_and(|s| !s.settled)));
     pace.frame(time.delta_secs(), held);
+    if pace.mode == Mode::Adaptive && !held {
+        pace.adaptive.start = Some(Instant::now());
+    }
+}
+
+/// `Last`, before frame_pace::cap_rate, including on non-pipelined renderers.
+/// Never consume the quality governor's limiter counters.
+pub fn finish(mut pace: ResMut<StreamPace>, loading: Option<Res<nvf_play::loading::Loading>>) {
+    if let Some(start) = pace.adaptive.start.take() {
+        if !loading.is_some_and(|l| l.unseen_frames()) {
+            pace.adaptive.update = Some(start.elapsed());
+        }
+    }
 }
 
 pub fn report(mut exit: MessageReader<AppExit>, pace: Res<StreamPace>) {
@@ -264,6 +368,87 @@ pub fn report(mut exit: MessageReader<AppExit>, pace: Res<StreamPace>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample(pace: &mut StreamPace, own_ms: u64, work_ms: u64, wait_ms: u64) {
+        pace.spent(Duration::from_millis(work_ms));
+        pace.adaptive.update = Some(Duration::from_millis(own_ms + work_ms));
+        pace.frame((own_ms + work_ms + wait_ms) as f32 / 1000.0, false);
+    }
+
+    #[test]
+    fn adaptive_shares_update_cost_at_every_cadence_not_wait_or_stream_time() {
+        assert_eq!(Mode::parse(Some(" adaptive ")), Mode::Adaptive);
+        for own_ms in [4, 9, 18, 31] {
+            let mut pace = StreamPace::new(Mode::Adaptive);
+            pace.share = 0.4;
+            for wait_ms in [0, 7, 22, 100] {
+                for work_ms in [0, 6] {
+                    for _ in 0..WINDOW {
+                        sample(&mut pace, own_ms, work_ms, wait_ms);
+                    }
+                    let allowance = pace.allowance.unwrap().as_secs_f32();
+                    assert!((allowance - own_ms as f32 * 0.0004).abs() < 1e-7);
+                }
+            }
+            assert!(!pace.summary().contains("fps"));
+        }
+    }
+
+    #[test]
+    fn exhausted_allowance_keeps_progress_and_protects_urgent_work() {
+        let mut pace = StreamPace::new(Mode::Adaptive);
+        sample(&mut pace, 8, 0, 0);
+        let job = Duration::from_millis(4);
+        let slice = pace.time(job);
+        assert!(slice < job);
+        pace.spent(Duration::from_millis(5));
+        assert!(pace.time(job) > Duration::ZERO && pace.time(job) < slice);
+        assert_eq!(pace.count(0), 0);
+        assert_eq!(pace.count(1), 1);
+        assert_eq!(pace.queued_time(Queue::Cells, job, true, true), job);
+        assert_eq!(pace.queued_time(Queue::Actors, job, true, true), job);
+        assert_eq!(pace.queued_time(Queue::Staged, job, true, true), job);
+        pace.adaptive.update = Some(Duration::from_millis(13));
+        pace.frame(0.023, false);
+        assert_eq!(pace.adaptive.over, 1);
+        assert_eq!(pace.adaptive.urgent.load(Ordering::Relaxed), 3);
+        pace.frame(0.02, true);
+        assert_eq!(pace.time(job), job);
+        assert_eq!(pace.count(20), 20);
+        assert!(pace.allowance.is_none());
+        // No update sample while held. On release, neither that work nor
+        // the long interval across the loading screen enters the estimator.
+        pace.spent(Duration::from_millis(80));
+        pace.frame(0.09, false);
+        assert_eq!(pace.filled, 2);
+        sample(&mut pace, 8, 0, 0);
+        assert_eq!(pace.time(job), slice);
+    }
+
+    #[test]
+    fn queue_age_is_per_queue_and_elapsed_not_frame_count() {
+        let job = Duration::from_millis(4);
+        for cadence_ms in [5, 10, 25, 50] {
+            let mut pace = StreamPace::new(Mode::Adaptive);
+            sample(&mut pace, 4, 0, 0);
+            for _ in 0..(250 / cadence_ms) {
+                pace.queued_time(Queue::Models, job, true, false);
+                sample(&mut pace, 4, 0, cadence_ms - 4);
+            }
+            let aged = pace.queued_time(Queue::Models, job, true, false);
+            assert!(aged.abs_diff(job / 2) < Duration::from_micros(1));
+            assert!(pace.queued_time(Queue::Actors, job, true, false) < aged);
+            for _ in 0..(300 / cadence_ms) {
+                pace.queued_time(Queue::Models, job, true, false);
+                sample(&mut pace, 4, 0, cadence_ms - 4);
+            }
+            assert_eq!(pace.queued_time(Queue::Models, job, true, false), job);
+            sample(&mut pace, 4, 0, 0);
+            pace.queued_time(Queue::Models, job, false, false);
+            sample(&mut pace, 4, 0, 0);
+            assert_eq!(pace.queued_time(Queue::Models, job, true, false), pace.time(job));
+        }
+    }
 
     fn settled(pace: &mut StreamPace, frame: f32) {
         for _ in 0..WINDOW { pace.frame(frame, false); }

@@ -3,6 +3,7 @@
 
 use crate::fade::CellFade;
 use crate::place_layers::{self, Layered, PlaceRoot, PlaceSlots, Slot};
+use crate::stream_pace::Queue as StreamQueue;
 use crate::terrain::{prepare_terrain, TerrainCtx, TerrainMaterials, TerrainPrep};
 use crate::water::{cell_water_center, water_material, WaterCtx};
 use bevy::math::Affine3A;
@@ -575,7 +576,12 @@ pub fn stream(
     // Before the start square is in (or behind a loading screen) cells are drawn whole in
     // the frame they load, as before; after it, over frames within a time budget, hidden
     // until all their references are in, then faded in (module docs of `CellSpawn`).
-    let deadline = frame_start + if paced { pace.time(SPAWN_BUDGET) } else { LOADING_SCREEN_FRAME };
+    let deadline = frame_start + if paced {
+        // The player's own cell is never discretionary (see `cell_priority`).
+        pace.queued_time(StreamQueue::Cells, SPAWN_BUDGET, streamer.ahead.spawn_pending, !streamer.loaded.contains_key(&centre))
+    } else {
+        LOADING_SCREEN_FRAME
+    };
     let frame = CellFrame { start: frame_start, deadline, budgeted: paced, behind_screen, pool_start, pool_travel };
     let radius = streamer.radius;
     stream_cells(&mut commands, &world, &mut streamer, root, (centre, radius), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
@@ -724,6 +730,8 @@ fn stream_cells(
 
     let mut missing: Vec<(i32, i32)> =
         want.iter().filter(|c| !streamer.loaded.contains_key(c) && !streamer.spawning.contains_key(c)).copied().collect();
+    // Include cells the deadline prevents us from even asking about this frame.
+    streamer.ahead.spawn_pending = !missing.is_empty() || !streamer.spawning.is_empty();
     missing.sort_by_key(|c| steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs());
     for (started, c) in missing.into_iter().enumerate() {
         // Behind a loading screen: as many cells as fit in the frame's loading slice.
@@ -834,7 +842,8 @@ pub fn stream_staged(
         return;
     }
     let frame_start = std::time::Instant::now();
-    let deadline = frame_start + if holding { pace.time(SPAWN_BUDGET) } else { pace.time(SPAWN_BUDGET) / 2 };
+    let budget = pace.queued_time(StreamQueue::Staged, SPAWN_BUDGET, !s.settled || s.ahead.spawn_pending, holding);
+    let deadline = frame_start + if holding { budget } else { budget / 2 };
     let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
     let mut actors = actor_world.as_deref().map(|w| (w, &mut *actor_parts, sim.as_deref().map(|s| &s.world), &mut *ahead));
     match s.interior {
@@ -1227,6 +1236,8 @@ pub struct ReadAhead {
     /// ([`cell_ready`]).
     listing: HashMap<(i32, i32), (Task<CellAhead>, ReadTicket)>,
     listed: HashMap<(i32, i32), CellAhead>,
+    /// The last exterior pass still had cells to start or finish (adaptive queue age).
+    spawn_pending: bool,
     /// When each cell wanted for drawing was first found not ready (seconds).
     waiting: HashMap<(i32, i32), f64>,
     /// The start's cells read ahead on the read pool ([`start_pool_prep`]).
@@ -1758,7 +1769,11 @@ pub fn take_cell_work(
     let budget = if streamer.interior.is_some() && !streamer.settled {
         Some(INTERIOR_LOAD_SLICE / 4)
     } else if !free {
-        Some(pace.time(TAKE_IN_BUDGET))
+        // The store admits a batch, not individual priorities. Keep the whole
+        // admission slice when a cell or a placed actor is waiting for results.
+        let pending = models.cache.in_flight() != 0;
+        let urgent = pending && (!streamer.ahead.waiting.is_empty() || !streamer.waiting.is_empty());
+        Some(pace.queued_time(StreamQueue::Models, TAKE_IN_BUDGET, pending, urgent))
     } else if stream_pool_wait() && unseen {
         // Behind a loading screen: bound per-frame asset insertions so draining a large
         // read-pool burst never freezes a frame [design].
@@ -1826,9 +1841,36 @@ pub fn respecialize_late_meshes(
     late.marked += marked;
 }
 
+type ArchiveWindow = Option<(f64, bool, fnv_vfs::ArchiveStats)>;
+
+/// [design] Keep the cold start and covered loads out of the route's five-second
+/// windows. Reads and decode can overlap across workers; neither is a frame time.
+fn archive_timing(window: &mut ArchiveWindow, now: f64, loading: bool, exit: bool) {
+    let Some(total) = fnv_vfs::archive_stats() else { return };
+    let (start, covered, before) = window.unwrap_or((0.0, true, fnv_vfs::ArchiveStats::default()));
+    if !exit && covered == loading && now - start < 5.0 {
+        return;
+    }
+    let delta = total.since(before);
+    if delta.blocks != 0 || delta.decode_ns != 0 {
+        info!(
+            "archive timing: {} {:.2} s, {} blocks, {} bytes, cursor wait {:.2} ms, stored read {:.2} ms ({} >=1 ms), decode {:.2} ms",
+            if covered { "loading" } else { "play" }, now - start, delta.blocks, delta.bytes,
+            delta.queued_ns as f64 / 1e6, delta.read_ns as f64 / 1e6, delta.slow_reads, delta.decode_ns as f64 / 1e6
+        );
+    }
+    *window = Some((now, loading, total));
+}
+
 /// Log what streaming did at the exit (stress runs read it).
-pub fn report(mut exit: MessageReader<AppExit>, streamer: Res<Streamer>, models: Res<nvf_assets::ModelCache>, late: Res<LateMeshes>, terrain: Option<Res<crate::terrain::TerrainCache>>) {
-    if exit.read().last().is_none() {
+pub fn report(
+    mut exit: MessageReader<AppExit>, streamer: Res<Streamer>, models: Res<nvf_assets::ModelCache>, late: Res<LateMeshes>,
+    terrain: Option<Res<crate::terrain::TerrainCache>>, (time, loading): (Res<Time<Real>>, Option<Res<nvf_play::loading::Loading>>),
+    mut window: Local<ArchiveWindow>,
+) {
+    let exiting = exit.read().last().is_some();
+    archive_timing(&mut window, time.elapsed_secs_f64(), !streamer.settled || loading.is_some_and(|l| l.unseen_frames()), exiting);
+    if !exiting {
         return;
     }
     let s = &streamer.stats;
