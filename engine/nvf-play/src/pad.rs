@@ -1212,8 +1212,6 @@ pub struct MenuAt {
 
 /// The page of a menu whose own buttons rest while a help box is up over it.
 pub const HELP_PAGE: usize = 100;
-/// Only the solo immersive table uses RS; a help box still owns the controller.
-pub(crate) const BLACKJACK_VIEW: MenuAt = MenuAt { code: Some(fnv_game::blackjack::MENU_CODE), tab: 101 };
 /// The STATS page's status tab on its RAD view (`crate::pipboy::stats::StatsView`).
 pub const STATS_RAD: usize = 10;
 /// The Perks tab's browser also lets the player tag a perk with RS.
@@ -1239,7 +1237,6 @@ pub(crate) struct MenuPages<'w> {
     pip: Option<Res<'w, crate::pipboy::PipBoy>>,
     caravan: Option<Res<'w, crate::caravan::CaravanScreen>>,
     blackjack: Option<Res<'w, crate::blackjack::BlackjackScreen>>,
-    blackjack_view: Option<Res<'w, crate::blackjack::presentation::Presentation>>,
     roulette: Option<Res<'w, crate::roulette::RouletteScreen>>,
     slots: Option<Res<'w, crate::slots::SlotsScreen>>,
     lockpick: Option<Res<'w, crate::lockpick::LockpickScreen>>,
@@ -1290,9 +1287,6 @@ impl MenuPages<'_> {
             // is Ok and B Cancel, its keys through the shared buttons, not the menu's own
             // (the container's D-pad changes the category) [design, #1827].
             || self.quantity_open();
-        if !help && code == BLACKJACK_VIEW.code && self.blackjack_view.as_ref().is_some_and(|v| v.enabled) {
-            return BLACKJACK_VIEW;
-        }
         let tab = if help { HELP_PAGE } else { self.pip.as_ref().map_or(0, |p| p.tab()) };
         let tab = match (code, tab) {
             (Some(fnv_game::game::menus::STATS), 0) if self.stats.as_ref().is_some_and(|s| s.status == 1) => STATS_RAD,
@@ -1396,10 +1390,7 @@ pub fn menu_buttons(at: MenuAt) -> &'static [(GamepadButton, KeyCode)] {
         menus::LOCKPICK => &[(West, KeyF)],
         // black_jack_menu.xml: Hit A, Double/Deal Y, Split/Raise RT, Switch/Lower LT,
         // Surrender/Max Bet X, Stay/Exit B.
-        fnv_game::blackjack::MENU_CODE => {
-            const BUTTONS: &[(GamepadButton, KeyCode)] = &[(South, KeyF), (North, KeyW), (RightTrigger2, KeyE), (LeftTrigger2, KeyQ), (West, KeyS), (East, KeyR), (RightThumb, KeyV)];
-            if at == BLACKJACK_VIEW { BUTTONS } else { &BUTTONS[..6] }
-        }
+        fnv_game::blackjack::MENU_CODE => &[(South, KeyF), (North, KeyW), (RightTrigger2, KeyE), (LeftTrigger2, KeyQ), (West, KeyS), (East, KeyR)],
         // roulette_menu.xml: Place A, Remove Y, Finish X, Lower LT, Raise RT, Exit B.
         fnv_game::roulette::MENU_CODE => &[(South, KeyW), (North, KeyF), (West, KeyS), (LeftTrigger2, KeyQ), (RightTrigger2, KeyE), (East, KeyR)],
         // slot_machine_menu.xml: Spin A, Raise RT, Lower LT, Payouts Y, Max Bet X, Exit B.
@@ -2077,8 +2068,6 @@ mod tests {
         assert_eq!(menu_key_at(RightThumb, at(menus::STATS, 3)), None);
         assert_eq!(menu_key_at(RightThumb, at(menus::STATS, STATS_PERK_BROWSER)), Some(KeyCode::KeyT));
         assert_eq!(menu_key_at(GamepadButton::RightThumb, at_menu(menus::LEVEL_UP)), Some(KeyCode::KeyT));
-        assert_eq!(menu_key_at(RightThumb, at_menu(fnv_game::blackjack::MENU_CODE)), None);
-        assert_eq!(menu_key_at(RightThumb, BLACKJACK_VIEW), Some(KeyCode::KeyV));
         assert!(menu_buttons(at(menus::STATS, 4)).contains(&(West, KeyCode::KeyR)));
         // The triggers step the Pip-Boy's pages, round from DATA to STATS.
         for (code, lt, rt) in [(menus::STATS, KeyCode::F3, KeyCode::F2), (menus::INVENTORY, KeyCode::F1, KeyCode::F3), (menus::MAP, KeyCode::F2, KeyCode::F1)] {
@@ -2189,9 +2178,6 @@ mod tests {
             (at_menu(crate::script::MENU_SLEEP_WAIT), &[KeyX, Escape], "X", "B"),
             (at_menu(fnv_game::blackjack::MENU_CODE), &[KeyF], "F", "A"),
             (at_menu(fnv_game::blackjack::MENU_CODE), &[KeyQ], "Q", "LT"),
-            (BLACKJACK_VIEW, &[KeyV], "V", "RS"),
-            (BLACKJACK_VIEW, &[ArrowUp], "Up", "D-Pad Up"),
-            (BLACKJACK_VIEW, &[ArrowDown], "Down", "D-Pad Down"),
             (at_menu(fnv_game::roulette::MENU_CODE), &[KeyS], "S", "X"),
             (at_menu(fnv_game::slots::MENU_CODE), &[KeyE], "E", "RT"),
             (MenuAt { code: Some(POKER_MENU), tab: 0 }, &[KeyE], "E", "A"),

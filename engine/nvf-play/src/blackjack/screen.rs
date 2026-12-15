@@ -127,13 +127,18 @@ pub fn draw(
     (mut kit, mut shown): (Local<crate::interface::Kept<Kit>>, Local<Option<String>>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     presentation: Option<Res<Presentation>>,
+    bindings: Option<Res<crate::bindings::Bindings>>,
 ) {
     let view_w = view_width(window.single().ok());
     let now = time.elapsed_secs();
     let total = tweaks.is_some_and(|t| t.blackjack_total);
     // The view's pixels too: the help box's whole-pixel lines and Sharp drawings are made
     // for them (`crate::lockpick::help`).
-    let hud = screen.0.as_ref().filter(|_| presentation.is_some_and(|v| v.enabled)).map(|s| immersive::Hud::read(s, now, total));
+    let hud = screen.0.as_ref().filter(|_| presentation.is_some_and(|v| v.enabled)).map(|s| {
+        let mut h = immersive::Hud::read(s, now, total);
+        h.camera = bindings.as_deref().map(super::presentation::camera_hint).unwrap_or_default();
+        h
+    });
     let key = screen.0.as_ref().map(|s| match &hud {
         Some(h) => format!("{h:?}:{:?}:{view_w:.0}:{}:{}:{:?}", crate::pad::labels(), view.is_some(), s.help.is_some(), crate::interface::view_px()),
         None => format!("{}:{:?}:{:?}", view_key(s, now, view.is_some(), view_w), total.then(|| hand_line(s)).flatten(), crate::interface::view_px()),
