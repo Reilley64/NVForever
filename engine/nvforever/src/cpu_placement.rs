@@ -3,6 +3,11 @@
 //! on the logical processors that share the largest L3, and Bevy's task pools are sized to
 //! them. docs/design/frame-rate-audit.md §6 has the measurements and the rules (#1842).
 //!
+//! **Linux x86-64 trial.** `NVF_READ_L3=1` with placement enabled groups only the read
+//! workers on one of two equal 32 MiB L3s. No process restriction or resizing. Leave
+//! compiler workers alone: they call the driver, and new threads inherit their creator's
+//! affinity [documented: pthread_create(3)]. The rules below are for Windows.
+//!
 //! **When.** Only on Windows, decided once in `main()` before any thread pool or other
 //! thread of the game starts, so every thread made later (Bevy's pools, the render
 //! thread, audio, the read pool, the driver's threads) starts there too. Nothing is done
@@ -39,8 +44,7 @@
 //! The startup log has one line starting `cpu placement:` saying what was found and done
 //! (a smoke scenario matches it; keep the wording).
 
-// Elsewhere than Windows only the setting and its line are used; the rules stay compiled
-// and tested there.
+// Windows placement rules stay compiled and tested on every platform.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::fmt::Write;
@@ -350,9 +354,180 @@ pub fn place(cli: Option<Mode>) -> Placement {
 
 #[cfg(not(windows))]
 mod os {
-    /// Linux would read `/sys/devices/system/cpu/cpu*/cache/index3` (later).
     pub fn place() -> (String, Option<usize>) {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if std::env::var("NVF_READ_L3").as_deref() == Ok("1") {
+            nvf_assets::read_pool::set_worker_placement(super::linux_read::place_worker);
+            return ("cpu placement: Linux read worker L3 trial; process and pool sizes unchanged".to_string(), None);
+        }
         ("cpu placement: only done on Windows so far, nothing to do".to_string(), None)
+    }
+}
+
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+mod linux_read {
+    use super::MIN_LPS;
+
+    // Linux sysfs cpulists, e.g. 8-15,24-31. Never truncate a machine to 64 CPUs.
+    fn cpu_list(list: &str) -> Option<u64> {
+        let mut mask = 0;
+        for range in list.trim().split(',') {
+            let (start, end) = range.split_once('-').unwrap_or((range, range));
+            let start = start.parse::<u32>().ok()?;
+            let end = end.parse::<u32>().ok()?;
+            if start > end || end >= 64 {
+                return None;
+            }
+            for cpu in start..=end {
+                let bit = 1u64 << cpu;
+                if mask & bit != 0 {
+                    return None;
+                }
+                mask |= bit;
+            }
+        }
+        Some(mask)
+    }
+
+    // Two equal domains only. Verify *every* online CPU agrees on the partition,
+    // including the non-contiguous SMT siblings. No inference from processor numbers.
+    fn domains(online: u64, shared: impl Fn(u32) -> Option<u64>) -> Option<[u64; 2]> {
+        let mut masks = [0u64; 2];
+        for cpu in 0..64 {
+            let bit = 1u64 << cpu;
+            if online & bit == 0 {
+                continue;
+            }
+            let mask = shared(cpu)?;
+            if mask & bit == 0 || mask & !online != 0 {
+                return None;
+            }
+            if !masks.contains(&mask) {
+                *masks.iter_mut().find(|m| **m == 0)? = mask;
+            }
+        }
+        let [a, b] = masks;
+        (a != 0 && a & b == 0 && a.count_ones() == b.count_ones()).then_some(masks)
+    }
+
+    // [design] Keep reads off the first L3 without binding the game to it. Leave
+    // small cpusets and an override larger than the available domain alone.
+    fn worker_mask([first, second]: [u64; 2], allowed: u64, threads: usize) -> Option<u64> {
+        let target = second & allowed;
+        (allowed & !(first | second) == 0
+            && (first & allowed).count_ones() >= MIN_LPS
+            && target.count_ones() >= MIN_LPS
+            && target.count_ones() as usize >= threads)
+            .then_some(target)
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn discover() -> Option<[u64; 2]> {
+        use std::fs::read_to_string;
+        let root = std::path::Path::new("/sys/devices/system/cpu");
+        let online = cpu_list(&read_to_string(root.join("online")).ok()?)?;
+        domains(online, |cpu| {
+            // [design] Narrow trial: the 7945HX layout. Fail closed on different
+            // cache numbering, capacities or incomplete container views of sysfs.
+            let path = root.join(format!("cpu{cpu}/cache/index3"));
+            if read_to_string(path.join("level")).ok()?.trim() != "3"
+                || read_to_string(path.join("type")).ok()?.trim() != "Unified"
+                || read_to_string(path.join("size")).ok()?.trim() != "32768K"
+            {
+                return None;
+            }
+            cpu_list(&read_to_string(path.join("shared_cpu_list")).ok()?)
+        })
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(super) fn place_worker(threads: usize) {
+        use std::mem::size_of;
+        use std::sync::OnceLock;
+
+        static CACHES: OnceLock<Option<[u64; 2]>> = OnceLock::new();
+        let Some(&masks) = CACHES.get_or_init(|| {
+            let caches = discover();
+            if caches.is_none() {
+                bevy::log::info!("read pool L3: no verified pair of equal 32 MiB caches, unchanged");
+            }
+            caches
+        }).as_ref() else { return };
+
+        // [documented: sched_setaffinity(2)] PID 0 is the calling thread. Check
+        // its *own* current mask, including inherited and cpuset restrictions.
+        const SIZE: usize = size_of::<libc::cpu_set_t>();
+        // SAFETY: cpu_set_t is a plain bit set; the writable buffer has SIZE bytes.
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        // SAFETY: set is a valid output buffer of the stated size.
+        if unsafe { libc::sched_getaffinity(0, SIZE, &mut set) } != 0 {
+            bevy::log::warn!("read pool L3: cannot read worker affinity: {}", std::io::Error::last_os_error());
+            return;
+        }
+        let mut allowed = 0u64;
+        for cpu in 0..64 {
+            // SAFETY: below CPU_SETSIZE on Linux x86-64.
+            if unsafe { libc::CPU_ISSET(cpu, &set) } {
+                allowed |= 1u64 << cpu;
+            }
+        }
+        // SAFETY: set is fully initialised. Do not silently discard high CPUs.
+        if unsafe { libc::CPU_COUNT(&set) } != allowed.count_ones() as i32 {
+            return;
+        }
+        let Some(mask) = worker_mask(masks, allowed, threads) else {
+            bevy::log::info!("read pool L3: worker mask {allowed:#x} unsuitable for {threads} threads, unchanged");
+            return;
+        };
+        // SAFETY: only clear bits of an initialised mask, all indices below CPU_SETSIZE.
+        for cpu in 0..64 {
+            if mask & (1u64 << cpu) == 0 {
+                unsafe { libc::CPU_CLR(cpu, &mut set) };
+            }
+        }
+        // SAFETY: set is a valid input buffer of the stated size.
+        if unsafe { libc::sched_setaffinity(0, SIZE, &set) } != 0 {
+            bevy::log::warn!("read pool L3: worker affinity unchanged: {}", std::io::Error::last_os_error());
+        } else {
+            bevy::log::info!("read pool L3: worker affinity {allowed:#x} -> {mask:#x}");
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn split_smt_siblings_and_inherited_limits() {
+            let a = cpu_list("0-7,16-23\n").unwrap();
+            let b = cpu_list("8-15,24-31").unwrap();
+            let online = cpu_list("0-31").unwrap();
+            let pair = domains(online, |cpu| Some(if cpu % 16 < 8 { a } else { b })).unwrap();
+            assert_eq!(pair, [0x00ff00ff, 0xff00ff00]);
+            assert_eq!(worker_mask(pair, online, 4), Some(b));
+            assert_eq!(worker_mask(pair, 0xffff, 4), Some(0xff00));
+            assert_eq!(worker_mask(pair, 0xffff, 9), None);
+            assert_eq!(worker_mask(pair, b, 4), None);
+            assert_eq!(worker_mask(pair, a | 0x700, 4), None);
+            assert_eq!(worker_mask(pair, online | 1 << 40, 4), None);
+        }
+
+        #[test]
+        fn malformed_or_unsupported_cpu_lists_fail_closed() {
+            assert_eq!(cpu_list("1,3-4,63"), Some(0x800000000000001a));
+            for list in ["", "1-", "2-1", "0-7,7", "1,,3", "3-5-7", "0-64", "64"] {
+                assert_eq!(cpu_list(list), None, "{list}");
+            }
+        }
+
+        #[test]
+        fn reject_missing_inconsistent_or_asymmetric_cache_data() {
+            assert_eq!(domains(15, |_| Some(15)), None);
+            assert_eq!(domains(15, |cpu| [Some(3), None, Some(12), Some(12)][cpu as usize]), None);
+            for reports in [[3, 3, 14, 14], [3, 3, 12, 4], [1, 14, 14, 14], [1, 2, 12, 12], [3, 3, 28, 28]] {
+                assert_eq!(domains(15, |cpu| Some(reports[cpu as usize])), None);
+            }
+        }
     }
 }
 
