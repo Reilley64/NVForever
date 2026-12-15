@@ -174,6 +174,9 @@ pub enum UiEvent {
     Shuffled,
     /// Blackjack: the cards swept off the table (`dealer`: the dealer's).
     Collected { dealer: bool },
+    /// A fingertip on the felt and the chips dragged across it.
+    FeltTap,
+    ChipsSwept,
     /// Blackjack: a round won (`won`) or lost.
     RoundOver { won: bool },
 }
@@ -214,6 +217,8 @@ impl UiEvent {
             UiEvent::CardFlipped => "card turned over",
             UiEvent::Shuffled => "shoe shuffled",
             UiEvent::Collected { .. } => "cards collected",
+            UiEvent::FeltTap => "felt tapped",
+            UiEvent::ChipsSwept => "chips swept",
             UiEvent::RoundOver { won: true } => "round won",
             UiEvent::RoundOver { won: false } => "round lost",
         }
@@ -383,6 +388,8 @@ pub fn sound_for(menu: UiMenu, event: UiEvent) -> Choice {
         (Settings, Flipped) => Named("UIMenuPrevNext"),
         // Blackjack (blackjack.md §6): the SOUN records named for it [observed:
         // FalloutNV.esm `GAMEBlackJack…`; design: which event each is for, by its name].
+        (Blackjack, FeltTap) => Named(crate::poker::sound::CHECK),
+        (Blackjack, ChipsSwept) => Named(crate::poker::sound::COLLECT_CHIPS),
         (Blackjack, CardDealt) => Named("GAMEBlackJackCardDeal"),
         (Blackjack, CardFlipped) => Named("GAMEBlackJackCardFlip"),
         (Blackjack, Shuffled) => Named("GAMEBlackJackCardShuffle"),

@@ -422,6 +422,8 @@ pub struct TweakSettings {
     /// condition bar red below the first share, flashing red below the second; 0 never.
     pub weapon_cnd_red_below: f32,
     pub weapon_cnd_flash_below: f32,
+    /// Seated camera, table gestures and compact prompts in solo blackjack.
+    pub immersive_blackjack: bool,
     /// `bBlackJackTotalDisplay`: the Blackjack screen shows the player's hand's total.
     pub blackjack_total: bool,
     /// `bSlotsAutoSpinHotkey`: W held spins the slot machine again each time it stops.
@@ -1025,6 +1027,7 @@ impl Default for TweakSettings {
             red_ap_below: 0.0,
             weapon_cnd_red_below: 0.0,
             weapon_cnd_flash_below: 0.0,
+            immersive_blackjack: false,
             blackjack_total: false,
             slots_hold_to_spin: false,
             shift_talks_sneaking: false,
@@ -2136,6 +2139,7 @@ impl Plugin for TweaksPlugin {
         part!(app, "red-ap-below", "Red Action Point Bar Below", "The HUD's Action Point bar turns red below this share; 0% never. (Stewie's Tweaks bColoredHUDBars)", red_ap_below);
         part!(app, "weapon-cnd-red-below", "Red Weapon Condition Below", "The HUD's weapon condition bar turns red below this condition; 0% never. (Stewie's Tweaks bColorWeaponCndLabel)", weapon_cnd_red_below);
         part!(app, "weapon-cnd-flash-below", "Flashing Weapon Condition Below", "The HUD's weapon condition bar flashes red below this condition; 0% never. (Stewie's Tweaks bColorWeaponCndLabel)", weapon_cnd_flash_below);
+        switch!(app, "immersive-blackjack", "Immersive Blackjack", "Sit at a casino table with compact prompts. Click the right stick or press V to switch between first person and over the shoulder. Hold D-pad down or up to inspect your cards or the dealer's.", immersive_blackjack);
         switch!(app, "blackjack-total", "Blackjack Hand Total", "The Blackjack screen shows the total of the hand being played. (Stewie's Tweaks bBlackJackTotalDisplay)", blackjack_total);
         amount!(app, "player-pain-gap", "Less Frequent Pain Sounds", "Seconds after a pain sound before the player makes another; 0 changes nothing. (Stewie's Tweaks bLessFrequentPlayerPainSounds)", 10.0, f64, game.player_pain_gap);
         switch!(app, "pause-on-load", "Pause On Load", "A loaded save starts in the pause menu instead of straight into play. (Stewie's Tweaks bPauseOnSaveLoad)", game.pause_on_load);

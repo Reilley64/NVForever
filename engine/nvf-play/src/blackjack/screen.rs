@@ -16,7 +16,9 @@
 //! - The status line: font 7, right-aligned with the buttons, 10 down the main rectangle.
 //! - All in the HUD's colour.
 
-use super::{BlackjackInput, BlackjackScreen, BlackjackView, Session};
+mod immersive;
+
+use super::{BlackjackInput, BlackjackScreen, BlackjackView, Presentation, Session};
 use crate::interface::{amber, at, u};
 use crate::lockpick::screen::{Ctx, FontKind, Kit};
 use crate::pause::AidTime;
@@ -90,8 +92,11 @@ fn hand_line(s: &Session) -> Option<String> {
         return None;
     }
     let hand = s.table.hands.get(s.table.active).or(s.table.hands.last())?;
-    let (n, soft) = hand.total();
-    Some(if soft && n <= 21 { trf("Your hand: {n} (soft)", &[("n", &n)]) } else { trf("Your hand: {n}", &[("n", &n)]) })
+    Some(hand_total(hand.total()))
+}
+
+fn hand_total((n, soft): (u32, bool)) -> String {
+    if soft && n <= 21 { trf("Your hand: {n} (soft)", &[("n", &n)]) } else { trf("Your hand: {n}", &[("n", &n)]) }
 }
 
 /// The bet the box shows: the bet being set between rounds, the chips on the table in one.
@@ -121,13 +126,18 @@ pub fn draw(
     time: AidTime,
     (mut kit, mut shown): (Local<crate::interface::Kept<Kit>>, Local<Option<String>>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    presentation: Option<Res<Presentation>>,
 ) {
     let view_w = view_width(window.single().ok());
     let now = time.elapsed_secs();
     let total = tweaks.is_some_and(|t| t.blackjack_total);
     // The view's pixels too: the help box's whole-pixel lines and Sharp drawings are made
     // for them (`crate::lockpick::help`).
-    let key = screen.0.as_ref().map(|s| format!("{}:{:?}:{:?}", view_key(s, now, view.is_some(), view_w), total.then(|| hand_line(s)).flatten(), crate::interface::view_px()));
+    let hud = screen.0.as_ref().filter(|_| presentation.is_some_and(|v| v.enabled)).map(|s| immersive::Hud::read(s, now, total));
+    let key = screen.0.as_ref().map(|s| match &hud {
+        Some(h) => format!("{h:?}:{:?}:{view_w:.0}:{}:{}:{:?}", crate::pad::labels(), view.is_some(), s.help.is_some(), crate::interface::view_px()),
+        None => format!("{}:{:?}:{:?}", view_key(s, now, view.is_some(), view_w), total.then(|| hand_line(s)).flatten(), crate::interface::view_px()),
+    });
     if key == *shown {
         return;
     }
@@ -143,11 +153,11 @@ pub fn draw(
     }
     let kit = kit.get_or_make(|| Kit::load(data.as_deref(), &mut images, bc));
     let mut c = Ctx { kit, data: data.as_deref(), images: &mut images, bc, glyphs: &glyphs };
-    spawn(&mut commands, &mut c, s, view.as_deref(), view_w, now, total);
+    spawn(&mut commands, &mut c, s, view.as_deref(), view_w, now, total, hud.as_ref());
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, view: Option<&BlackjackView>, view_w: f32, now: f32, total: bool) {
+fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, view: Option<&BlackjackView>, view_w: f32, now: f32, total: bool, hud: Option<&immersive::Hud>) {
     let bright = amber(255.0);
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
     let mut root = commands.spawn((BlackjackRoot, full.clone(), GlobalZIndex(106)));
@@ -166,6 +176,13 @@ fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, view: Option<&Blackj
         None => {
             root.insert(BackgroundColor(Color::srgba(0.0, 0.0, 0.0, SHADE_WITHOUT_VIEW)));
         }
+    }
+    if let Some(hud) = hud {
+        root.with_children(|r| match &s.help {
+            Some(h) => crate::interface::in_menu_frame(r, crate::interface::MIDDLE, |r| crate::lockpick::help::spawn(r, c, h, view_w)),
+            None => hud.spawn(r, c, view_w),
+        });
+        return;
     }
     // The menu at the UI scale, in the middle of the view (`crate::interface::menu_frame`, #1631).
     root.with_children(|r| crate::interface::in_menu_frame(r, crate::interface::MIDDLE, |r| {
