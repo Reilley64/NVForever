@@ -589,8 +589,8 @@ pub struct DistantWater {
     /// land, `[x0, y0, x1, y1]` in game units ([`DistantWater::wet_area`]).
     wet: HashMap<(i32, i32), [f32; 4]>,
     planes: HashMap<(i32, i32), Entity>,
-    /// The worldspace's cells that can have distant water ([`water_candidates`]), found
-    /// once per worldspace (its FormID).
+    /// The worldspace's cells that can have distant water ([`water_candidates`]).
+    /// Remove buried surfaces as LAND reads finish, until the worldspace is cleared.
     candidates: Option<(u32, BTreeSet<(i32, i32)>)>,
     /// The candidates under the chosen terrain chunks, loaded or not.
     want: Vec<(i32, i32)>,
@@ -651,6 +651,8 @@ impl DistantWater {
     fn record_surface(&mut self, g: (i32, i32), v: Option<(f32, u32, [f32; 4])>) -> Option<(f32, u32)> {
         if let Some((_, _, wet)) = v {
             self.wet.insert(g, wet);
+        } else if let Some((_, candidates)) = &mut self.candidates {
+            candidates.remove(&g);
         }
         let s = v.map(|(h, w, _)| (h, w));
         self.surfaces.insert(g, s);
@@ -704,7 +706,9 @@ impl DistantWater {
     /// The drawn worldspace's [`water_candidates`], found on first use.
     fn candidates(&mut self, world: &WorldData) -> &BTreeSet<(i32, i32)> {
         if self.candidates.as_ref().is_none_or(|(w, _)| *w != world.world) {
-            let set = world.index.worldspaces.get(&world.world).map_or_else(BTreeSet::new, |ws| water_candidates(ws, &world.index.cells));
+            let mut set = world.index.worldspaces.get(&world.world).map_or_else(BTreeSet::new, |ws| water_candidates(ws, &world.index.cells));
+            // Near water can have populated the cache before the first LOD choice.
+            set.retain(|g| !matches!(self.surfaces.get(g), Some(None)));
             self.candidates = Some((world.world, set));
         }
         &self.candidates.as_ref().expect("set above").1
@@ -941,9 +945,20 @@ pub fn distant_water(
             i += 1;
         }
     }
-    // A full pass when the choice or the loaded cells changed; otherwise only the cells
-    // whose background reads just finished or the next read-budget slice of `unread` (#3879, #5248).
-    let full = dw.built_for != Some(want_key) || loaded;
+    // Nearby cells finish streaming over several frames. Each arrival takes
+    // over its own plane; it does not invalidate the rest of the distant grid.
+    // A departure may need a plane or a new read, so rebuild in priority order.
+    // After loaded_changed swaps the buffers, loaded_now holds the previous set.
+    let full = dw.built_for != Some(want_key)
+        || (loaded && dw.loaded_now.iter().any(|c| dw.want_set.contains(c) && !streamer.loaded.contains_key(c)));
+    if loaded && !full {
+        let dw = &mut *dw;
+        for c in &dw.loaded_seen {
+            if let Some(e) = dw.planes.remove(c) {
+                commands.entity(e).try_despawn();
+            }
+        }
+    }
     let async_pool = (!dw.sync_reads_only).then(AsyncComputeTaskPool::try_get).flatten();
     let can_spawn_batch = dw.pending_reads.len() < MAX_PENDING_READ_BATCHES;
     if !full && dw.ready.is_empty() && (dw.unread.is_empty() || (async_pool.is_some() && !can_spawn_batch)) {

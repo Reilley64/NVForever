@@ -791,5 +791,15 @@ fn async_distant_water_reads_land_records_off_main_thread_and_spawns_wet_planes_
     assert!(!dw.planes.contains_key(&(0, 0)), "dry cell above water height spawns no distant plane");
     assert!(dw.surface_known((-1, 0)));
     assert!(dw.surface_known((0, 0)));
+
+    // Crossing into a new LOD choice should not put buried surfaces back on
+    // the work list. The wet neighbour keeps its existing plane.
+    let wet = dw.planes[&(-1, 0)];
+    a.world_mut().resource_mut::<LodState>().choose_for_test(vec![(4, -4, 0), (4, 0, 0), (4, 4, 0)]);
+    a.update();
+    let dw = a.world().resource::<DistantWater>();
+    assert_eq!(dw.want, vec![(-1, 0)]);
+    assert_eq!(dw.planes[&(-1, 0)], wet);
+    assert!(dw.pending_reads.is_empty());
     let _ = dir;
 }
