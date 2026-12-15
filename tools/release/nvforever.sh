@@ -7,9 +7,6 @@
 #           ./nvforever.sh --play --cell Primm         (playing, straight in Primm)
 #           ./nvforever.sh --explore                   (the free-camera explorer)
 here=$(cd "$(dirname "$0")" && pwd)
-: "${NVF_PLAY_SCRIPT_FUNCTIONS:=$here/schemas/script/functions.json}"
-export NVF_PLAY_SCRIPT_FUNCTIONS
-
 # NVF_MESA_ANTI_LAG=1 ./nvforever.sh requests Mesa's implicit Vulkan layer for this
 # game only, before Vulkan starts. Leave explicit Mesa choices (even empty) alone.
 # The loader handles discovery and layer filters. Settings > Graphics > Latency

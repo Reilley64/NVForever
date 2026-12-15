@@ -122,7 +122,9 @@ const TICKS: f32 = 1000.0 / TICK.as_millis() as f32;
 /// every few seconds, a crowded area's in several) 4, and the syncing screen's ask, the
 /// only effect a guest sends, one per 5 seconds: each ask makes the host send the
 /// guest's whole area again; its blasts, a launcher's volley or a thrown handful, each
-/// with a water splash beside it (two items), a burst of 24 and 12 a second.]
+/// with a water splash beside it (two items), a burst of 24 and 12 a second; its mine
+/// messages (a thrown handful of mines, its skills when they change), a burst
+/// of 16 and 8 a second.]
 pub fn default_rate(kind: Kind) -> Option<Rate> {
     let r = |burst: f32, per_sec: f32| Some(Rate { burst, per_sec });
     let copies = |burst: f32, per_sec: f32| r(burst * COPIES as f32, per_sec * COPIES as f32);
@@ -144,6 +146,7 @@ pub fn default_rate(kind: Kind) -> Option<Rate> {
         Kind::Item(repl_kind::DIGEST) => r(16.0, 4.0),
         Kind::Item(repl_kind::EFFECTS) => r(1.0, 0.2),
         Kind::Item(repl_kind::BLAST) => r(24.0, 12.0),
+        Kind::Item(repl_kind::TRAP) => r(16.0, 8.0),
         Kind::Item(_) => None,
     }
 }
@@ -205,6 +208,13 @@ pub trait FormCheck: Send + Sync {
     /// form passes.
     fn item(&self, form: u32) -> bool {
         let _ = form;
+        true
+    }
+    /// Whether `data` (a dropped item's condition, mods, saved magazine and owner) is
+    /// possible for `form`: mods only in slots the weapon has, none on anything else, an
+    /// owner that is a form the host knows. By default every one passes.
+    fn item_data(&self, form: u32, data: &crate::repl::ItemData) -> bool {
+        let _ = (form, data);
         true
     }
     /// A Caravan card (a CCRD) a player can hold in a deck. By default every form passes.
