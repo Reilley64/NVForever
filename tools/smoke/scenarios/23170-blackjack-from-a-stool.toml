@@ -1,0 +1,20 @@
+[[scenario]]
+name = "blackjack-from-a-stool"
+source = "docs/spec-notes/blackjack.md §6.1: sit on The Tops' four-seat furniture, play the real table from that stool, get up again"
+areas = ["blackjack", "casino", "furniture"]
+paths = ["engine/nvforever/src/blackjack_view.rs", "engine/nvforever/src/blackjack_view/**", "engine/nvforever/src/player_body/blackjack.rs", "engine/nvforever/src/blackjack_people.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "1:3", NVF_PLAY_TEST_SETTINGS = "2:tweak-immersive-blackjack", NVF_PLAY_TEST_SCRIPT = "5:activate:0x001520F7,12:activate:0x00151E68,32:activate:0x001520F7", NVF_PLAY_TEST_BLACKJACK = "1:seed:7,4:chips:144C3F:500,4.2:stack:6h-10c-5d-6s-8h-Qs,13:help,14:bet:25,15:third,17:deal,19.2:first,20:hit,21:third,23:stay,29:exit", NVF_PLAY_TEST_SHOTS = "16:chair_dealer.png,19.8:chair_hands.png,31:chair_return.png" }
+args = ["--cell","TOPSCasino","--play","--no-voice","--no-messages","--pos=2592,1153,8071","--heading","180","--pitch=-12"]
+run_seconds = 39
+expect = [
+  "furniture: the player uses 001520F7 by marker 0 (ID 15)",
+  "furniture: the player is on 001520F7",
+  "blackjack: at the table 0x00151E68 in the world",
+  "blackjack: seated at",
+  "blackjack stage: shoulder=true shot=Wide",
+  "blackjack: round 1 over: win (dealer 26); paid 50, net 25",
+  "blackjack: closed (the player left",
+  "furniture: the player got off 001520F7",
+]
+order = [["player is on 001520F7", "blackjack: seated at", "round 1 over", "blackjack: closed", "player got off 001520F7"]]
+manual = "The dealer stays square behind the tray, the cards land in front of the seated player, the rail never cuts through the thumbs, and closing returns to the same stool."

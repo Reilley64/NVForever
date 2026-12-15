@@ -16,6 +16,8 @@ pub struct TableStage {
     pub dealer: Vec3,
     pub right: Vec3,
     pub forward: Vec3,
+    /// Table-local +X points at the dealer's straight rail from every stool.
+    pub counter: Vec3,
     /// World units per unit of the menu models.
     pub scale: f32,
     pub eye: Vec3,
@@ -29,7 +31,8 @@ impl TableStage {
         let right = forward.cross(Vec3::Y);
         let scale = a.matrix3.x_axis.length();
         info!("blackjack stage: player={player:?} dealer={dealer:?} forward={forward:?} right={right:?} scale={scale:.4}");
-        Self { active: true, table: None, player, dealer, right, forward, scale, eye: Vec3::ZERO }
+        let counter = nvf_play::space::to_bevy(a.transform_vector3(Vec3::X).to_array()).normalize_or(forward);
+        Self { active: true, table: None, player, dealer, right, forward, counter, scale, eye: Vec3::ZERO }
     }
 
     fn offset(&self, right: f32, forward: f32, up: f32) -> Vec3 {

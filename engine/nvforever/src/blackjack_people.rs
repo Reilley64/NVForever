@@ -51,7 +51,7 @@ fn restore(mut cast: ResMut<Cast>, mut shapes: Query<&mut Visibility, With<Mesh3
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Role {
     Dealer,
-    Patron(f32),
+    Patron { side: f32, inner: bool },
 }
 
 // Table REFR -> dealer ACHR, from the local FalloutNV.esm's dealer packages,
@@ -122,10 +122,12 @@ fn assemble(
     let (Some(s), Some(stage), Some(actors), Some(mut parts), Some(mut models)) = (session, stage, actors, parts, models) else { return };
     let Some(table) = stage.table else { return };
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
-    // Local table axes: screen right, towards the dealer, up. Origin = hole card.
+    // Dealer and patrons face the counter, not the player's camera. The
+    // hole card is the origin, with +Y towards the counter's straight edge.
+    let right = stage.counter.cross(Vec3::Y);
     let frame = Transform {
         translation: stage.dealer,
-        rotation: Quat::from_mat3(&Mat3::from_cols(stage.right, stage.forward, Vec3::Y)),
+        rotation: Quat::from_mat3(&Mat3::from_cols(right, stage.counter, Vec3::Y)),
         scale: Vec3::splat(stage.scale),
     };
     let root = commands.spawn((Name::new("Blackjack people"), frame, Visibility::Inherited)).id();
@@ -144,10 +146,10 @@ fn assemble(
                 0
             } else {
                 let Some(npc) = actors.actors.npcs.get(&FormId(rig.base)) else { continue };
-                if !npc.edid.as_deref().is_some_and(gambler) || d.length() > 98.0 || d.dot(stage.forward) > 15.0 {
+                if !npc.edid.as_deref().is_some_and(gambler) || d.length() > 98.0 || d.dot(stage.counter) > 15.0 {
                     continue;
                 }
-                if d.dot(stage.right) < 0.0 { 1 } else { 2 }
+                if d.dot(right) < 0.0 { 1 } else { 2 }
             };
             if rt.game.with_player(id) || rt.game.is_coop_actor(id) || rt.game.is_dead(id) || rt.game.is_dying(id) {
                 continue;
@@ -159,7 +161,10 @@ fn assemble(
             }
         }
     }
-    for (slot, role) in [Role::Dealer, Role::Patron(-1.0), Role::Patron(1.0)].into_iter().enumerate() {
+    // If the Courier has an end stool, keep the neighbour on the next
+    // stool in rather than between the Courier and the camera.
+    let patron = |side| Role::Patron { side, inner: -stage.forward.dot(right) * side > 0.70 };
+    for (slot, role) in [Role::Dealer, patron(-1.0), patron(1.0)].into_iter().enumerate() {
         let (base, reference, outfit) = if let Some((_, rig, dressed, _, _)) = seats[slot].and_then(|e| candidates.get(e).ok()) {
             (rig.base, rig.reference, Some(Equipment { worn: dressed.worn.clone(), weapon: None, weapon_mods: 0 }))
         } else if role == Role::Dealer {
@@ -196,7 +201,7 @@ fn dress(
 ) -> Option<()> {
     let path = match role {
         Role::Dealer => r"meshes\characters\_male\idleanims\dynamicidle_nvblackjack_dealeridle.kf",
-        Role::Patron(_) => r"meshes\characters\_male\idleanims\dynamicidle_sitstool.kf",
+        Role::Patron { .. } => r"meshes\characters\_male\idleanims\dynamicidle_sitstool.kf",
     };
     let skeleton = ctx.skeleton(&a.skeleton)?;
     let bound = bind_clip(&skeleton, ctx.clip(path)?);
@@ -229,10 +234,10 @@ fn dress(
 }
 
 // Positions are palm centres in table units. The shoe is on the dealer's left:
-// Deck (6.08, -13.61) relative to Dealer_01 (4.14, 3.45), projected onto
-// the first-card axes. The slide continues after the fingers release it.
-const SHOE: Vec3 = Vec3::new(13.7, 10.4, 2.2);
-const REST: Vec3 = Vec3::new(-9.5, 9.5, 2.0);
+// Deck (6.08, -13.61) relative to Dealer_01 (4.14, 3.45) in the
+// counter's axes (-Y, X). The card slides after the fingers release it.
+const SHOE: Vec3 = Vec3::new(17.06, 1.94, 2.2);
+const REST: Vec3 = Vec3::new(-6.0, 12.2, 2.0);
 
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -293,24 +298,25 @@ fn blocking(role: Role, t: f32, m: &Motion) -> Pose {
     let breath = (t * 1.6).sin() * 0.22;
     match role {
         Role::Dealer => {
-            let release = if m.to_player { Vec3::new(9.2, 2.2, 2.8) } else { Vec3::new(10.5, 5.6, 1.9) };
-            let give = Vec3::new(5.2, 12.8, 2.2).lerp(SHOE, m.leaning).lerp(release, m.deal);
-            let flip = REST.lerp(Vec3::new(-1.6, 0.4, 2.1), m.flip);
-            let collect = Vec3::new(2.0, -1.0, 1.7).lerp(Vec3::new(16.0, 10.0, 2.0), m.across);
-            let lean = (0.69 * m.leaning).max(m.flip).max(m.sweep * (1.0 - m.across));
+            let release = if m.to_player { Vec3::new(10.0, 2.3, 2.6) } else { Vec3::new(9.0, 4.0, 2.0) };
+            let give = Vec3::new(12.9, 12.2, 2.0).lerp(SHOE, m.leaning).lerp(release, m.deal);
+            let flip = REST.lerp(Vec3::new(0.0, 0.5, 2.1), m.flip);
+            let collect = Vec3::new(5.0, 0.7, 1.7).lerp(Vec3::new(15.0, 8.0, 2.0), m.across);
+            let lean = (0.78 * m.leaning).max(m.flip).max(m.sweep * (1.0 - m.across));
             let watching = m.leaning.max(m.flip).max(m.sweep);
             Pose {
-                shoulders: Vec3::new(-4.5 + 5.6 * lean, 21.5 - 9.3 * lean, 13.0 + breath - 4.3 * lean),
+                shoulders: Vec3::new(3.45 + m.leaning - m.flip, 21.5 - 8.5 * lean, 13.3 + breath - 2.8 * lean),
                 facing: Vec3::NEG_Y,
                 gaze: Vec3::new((t * 0.68).sin() * 0.10 + 0.24 * m.deal, -1.0, -0.13 - 0.55 * watching - 0.2 * m.reaction),
                 palms: [give.lerp(collect, m.sweep), flip.lerp(Vec3::new(-2.0, 0.5, 2.4), m.sweep)],
                 roll: 1.3 * m.flip,
             }
         }
-        Role::Patron(side) => {
-            let facing = Vec3::new(-side, 0.48, 0.0).normalize();
+        Role::Patron { side, inner } => {
+            let (x, y) = if inner { (14.0, -31.0) } else { (32.5, -17.0) };
+            let facing = Vec3::new(-side * x, -y, 0.0).normalize();
             let across = facing.cross(Vec3::Z);
-            let shoulders = Vec3::new(2.5 + 29.0 * side, -9.5, 12.7 + breath) + facing * m.reaction;
+            let shoulders = Vec3::new(3.45 + x * side, y, 12.7 + breath) + facing * m.reaction;
             let centre = shoulders + facing * 10.5 - Vec3::Z * 10.8;
             Pose {
                 shoulders,
@@ -374,12 +380,11 @@ impl Person {
         let turn = Quat::from_rotation_z(across.y.atan2(across.x) - axis.y.atan2(axis.x));
         self.pose[0].rotation = turn;
         if self.role == Role::Dealer {
-            // The straight edge and tray run diagonally to the card axis.
-            // Bend over that edge from the waist; translating a rigid torso
-            // with the dealing hand puts the jacket through the felt.
+            // Bend straight over the tray. A diagonal bend in the old
+            // first-card frame lifted one shoulder and pushed its elbow out.
             let spine = self.node("Bip01 Spine")?;
-            let bend = (21.5 - p.shoulders.y) / 9.3;
-            let tilt = Quat::from_axis_angle(Vec3::new(0.86, 0.51, 0.0).normalize(), 0.43 + 0.62 * bend);
+            let bend = (21.5 - p.shoulders.y) / 8.5;
+            let tilt = Quat::from_rotation_x(0.23 + 0.51 * bend);
             self.turn(spine, tilt * self.at(spine).rotation)?;
         }
         let middle = self.at(self.node("Bip01 L UpperArm")?).translation.lerp(self.at(self.node("Bip01 R UpperArm")?).translation, 0.5);
@@ -408,7 +413,11 @@ impl Person {
         let along = (forward - outward * 0.34).normalize();
         let knuckles = self.pose[a].translation.lerp(self.pose[b].translation, 0.5);
         let wrist = palm - along * (knuckles.length() * hand.scale.x * 0.6);
-        let pole = outward - forward * 0.55 - Vec3::Z * 0.28;
+        let pole = if self.role == Role::Dealer {
+            outward * 0.38 - forward * 0.8 - Vec3::Z
+        } else {
+            outward - forward * 0.55 - Vec3::Z * 0.28
+        };
         let (elbow, end) = crate::armwrestle_free_arm::solve(s, e, w, wrist, pole);
         let swing = Quat::from_rotation_arc((e - s).normalize(), (elbow - s).normalize());
         let bend = Quat::from_rotation_arc(swing * (w - e).normalize(), (end - elbow).normalize());
@@ -444,7 +453,7 @@ fn animate(
         let m = motion(&s.shown, s.reveal, s.discard.as_ref().map(|d| d.0), s.paid.map(|p| p.0), now);
         let offset = match person.role {
             Role::Dealer => 0.0,
-            Role::Patron(side) => 5.0 + side * 2.0,
+            Role::Patron { side, .. } => 5.0 + side * 2.0,
         };
         if person.place(stage.scale, now - s.opened + offset, &m, &mut scratch).is_none() {
             continue;
@@ -501,6 +510,19 @@ mod tests {
         assert!(sample(2.9).reaction > 0.99);
         assert!(sample(3.6).sweep > 0.99);
         assert!(sample(3.0 + DISCARD_SECONDS).sweep < 1e-5);
+    }
+
+    #[test]
+    fn dealer_stays_centred_at_the_tray_without_lunging_sideways() {
+        let idle = blocking(Role::Dealer, 0.0, &Motion::default());
+        let deal = blocking(Role::Dealer, 0.0, &Motion { leaning: 1.0, deal: 1.0, ..default() });
+        let flip = blocking(Role::Dealer, 0.0, &Motion { flip: 1.0, ..default() });
+        for p in [idle, deal, flip] {
+            // The tray and both resting palms are centred 3.45 across
+            // from the hole card, regardless of which chair is occupied.
+            assert!((p.shoulders.x - 3.45).abs() < 1.6, "dealer off centre: {:?}", p.shoulders);
+            assert!(p.shoulders.z >= 10.0);
+        }
     }
 
     #[test]

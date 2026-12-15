@@ -118,6 +118,7 @@ struct CardSlot {
     spread: Vec3,
     /// Centre of the dealt card, including the fan (table space).
     landing: Vec3,
+    seat_turn: Quat,
     entity: Entity,
     faces: Vec<Entity>,
     showing: Option<Card>,
@@ -144,9 +145,22 @@ impl CardModel {
                 .collect();
             let spread = spreads.get(n - 1).copied().unwrap_or(Vec3::ZERO);
             let landing = end_of(&rig, rig.group(&name), node) + parent_chain(&rig, node).transform_vector3(spread);
-            cards.push(CardSlot { node, entity, spread, landing, faces, showing: None });
+            cards.push(CardSlot { node, entity, spread, landing, seat_turn: Quat::IDENTITY, faces, showing: None });
         }
         Some(CardModel { rig, prefix, cards })
+    }
+
+    // Keep the departure from the shoe and the return to the discard tray.
+    // Only the landing changes, using the same blend as the hand's fan.
+    fn move_hand(&mut self, from: Vec3, to: Vec3, rotation: Quat) {
+        for c in &mut self.cards {
+            let parent = parent_chain(&self.rig, c.node);
+            let turn = parent.to_scale_rotation_translation().1;
+            let landing = to + rotation * (c.landing - from);
+            c.spread += parent.inverse().transform_vector3(landing - c.landing);
+            c.seat_turn = turn.inverse() * rotation * turn;
+            c.landing = landing;
+        }
     }
 
     fn clip(&self, name: &str) -> Option<&Clip> {
@@ -238,6 +252,7 @@ type InWorld<'w, 's> = (
     Query<'w, 's, Entity, With<crate::world::WorldRoot>>,
     Query<'w, 's, (Entity, &'static nvf_play::RefVisual)>,
     ResMut<'w, crate::roulette_view::TableCamera>,
+    Option<Res<'w, nvf_play::furniture::PlayerSeat>>,
 );
 
 /// The world's table the menu's stands on: the world root, the reference's place (game
@@ -248,8 +263,42 @@ struct WorldTable {
     place: Affine3A,
     bounds: (Vec3, Vec3),
     player: Vec3,
+    seated: bool,
     hide: Vec<fnv_sim::FormId>,
     immersive: bool,
+}
+
+/// Sit at the occupied stool, not at the centre of its furniture reference
+/// (one FURN can contain all four). Keep the fan inside the playable arc and
+/// leave remote furniture alone when a script opens blackjack from elsewhere.
+fn chair_fan(chair: Vec3, player: Vec3, dealer: Vec3) -> Option<(Vec3, Quat)> {
+    let out = (chair - dealer).with_z(0.0);
+    if out.x >= 0.0 || !(26.0..=55.0).contains(&out.length()) {
+        return None;
+    }
+    let dir = out.normalize();
+    let start = (player - dealer).with_z(0.0).normalize_or(Vec3::NEG_X);
+    let spot = dealer + dir * (out.length() - 22.5).clamp(14.0, 22.0);
+    Some((spot.with_z(player.z), Quat::from_rotation_arc(start, dir)))
+}
+
+#[cfg(test)]
+#[test]
+fn the_four_stools_get_distinct_fans_facing_the_same_dealer() {
+    let player = Vec3::new(-9.5, 11.6, 0.16);
+    let dealer = Vec3::new(4.1, 3.4, 0.24);
+    let chairs = [(-17.0, -38.0), (-32.0, -15.0), (-32.0, 14.0), (-17.0, 39.0)];
+    let spots = chairs.map(|(x, y)| {
+        let chair = Vec3::new(x, y, -31.0);
+        let (at, turn) = chair_fan(chair, player, dealer).unwrap();
+        assert_eq!(at.z, player.z);
+        let toward = (dealer - at).with_z(0.0).normalize();
+        assert!((turn * (dealer - player).with_z(0.0).normalize()).abs_diff_eq(toward, 0.001));
+        assert!(at.x > -13.0 && at.y.abs() < 24.0);
+        at.y
+    });
+    assert!(spots.windows(2).all(|w| w[1] > w[0] + 8.0));
+    assert!(chair_fan(Vec3::X * -100.0, player, dealer).is_none());
 }
 
 fn node_index(rig: &Rig, name: &str) -> Option<usize> {
@@ -333,7 +382,7 @@ fn show(
     mut drawn: Local<Drawn>,
     mut stage: ResMut<TableStage>,
     presentation: Option<Res<Presentation>>,
-    (sim, play, world_root, refs, mut table_camera): InWorld,
+    (sim, play, world_root, refs, mut table_camera, seat): InWorld,
 ) {
     let intent = presentation.as_deref().copied().unwrap_or_default();
     let immersive = intent.enabled && screen.0.as_ref().is_some_and(|s| s.coop.is_none());
@@ -367,11 +416,12 @@ fn show(
             let base = sim.world.peek(t).map(|r| r.base).or_else(|| sim.base_of(t.0))?;
             let path = nvf_play::dropped::model_path(&play.0, base, 0)?;
             let bounds = models.model(&format!("meshes\\{}", path.trim_start_matches("meshes\\").trim_start_matches("Meshes\\")))?.bounds?;
-            let player = sim.world.peek(fnv_sim::FormId::PLAYER_REF).map(|p| Vec3::from(p.pos))?;
+            let seated = seat.as_deref().filter(|s| immersive && s.seated && !s.bed).and_then(|s| s.hold);
+            let player = seated.or_else(|| sim.world.peek(fnv_sim::FormId::PLAYER_REF).map(|p| p.pos))?;
             let mut hide = twins;
             if immersive {
                 // Keep this table as the base, but not duplicate table references.
-                hide.retain(|r| *r != t);
+                hide.retain(|r| *r != t && sim.base_of(r.0).and_then(|b| sim.forms.sig(b)) != Some(*b"FURN"));
             }
             let inverse = place.inverse();
             for r in crate::roulette_view::in_the_way(sim, play, &mut models, t) {
@@ -391,7 +441,7 @@ fn show(
                 }
             }
             info!("blackjack view: at {t} ({path}); {} things at the table hidden: {hide:?}", hide.len());
-            Some(WorldTable { reference: t, root, place, bounds, player: inverse.transform_point3(player), hide, immersive })
+            Some(WorldTable { reference: t, root, place, bounds, player: inverse.transform_point3(player.into()), seated: seated.is_some(), hide, immersive })
         });
         if !build(&mut commands, s, &mut models, &window, &mut drawn, world.as_ref()) {
             return;
@@ -466,7 +516,10 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
     // At the table in the world: the menu's table fitted onto the world's, under the world
     // root, seen by the game's own camera; else alone, far off, by a camera of its own.
     let fitted = world.zip(table_bounds).map(|(w, tb)| {
-        let mut f = crate::roulette_view::fit(tb, w.bounds, eye, w.player);
+        // The four stools are on the curved (-X) side, including the
+        // two end stools where a nearest-eye test may flip the whole table.
+        let side = if w.seated { Vec3::NEG_X * 100.0 } else { w.player };
+        let mut f = crate::roulette_view::fit(tb, w.bounds, eye, side);
         if w.immersive {
             // The menu NIF is just a tabletop. Its felt (z ≈ -0.11) clears
             // the world's rail, the two rails overlap, and the legs stay put.
@@ -528,13 +581,24 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
             }
         }
     }
+    let mut spot = player_spot;
+    if let (Some(w), Some((_, a))) = (world.filter(|w| w.seated), fitted) {
+        let chair = a.inverse().transform_point3(w.place.transform_point3(w.player));
+        if let Some((target, turn)) = chair_fan(chair, player_spot, dealer_spot) {
+            for hand in &mut card_models[1..] {
+                hand.move_hand(player_spot, target, turn);
+            }
+            spot = target;
+            info!("blackjack: seated at {chair:?}, cards at {spot:?}");
+        }
+    }
     let chips_root = commands.spawn((Transform::default(), Visibility::Inherited)).id();
     commands.entity(holder).add_child(chips_root);
     drawn.models = card_models;
     drawn.holder = Some(holder);
-    drawn.player_spot = player_spot;
+    drawn.player_spot = spot;
     drawn.dealer_spot = dealer_spot;
-    drawn.across = across;
+    drawn.across = (spot - dealer_spot).cross(Vec3::Z).normalize_or(across);
     drawn.chips = Some(Chips { root: chips_root, count: None });
     drawn.arrows = arrows;
     if let Some((_, a)) = fitted {
@@ -543,7 +607,7 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
         let lamp = crate::roulette_view::table_lamp(commands, nvf_play::space::to_bevy(a.transform_point3(centre).to_array()));
         drawn.entities = vec![holder, lamp];
         if let Some(w) = world.filter(|w| w.immersive) {
-            drawn.stage = TableStage::fitted(a, player_spot, dealer_spot);
+            drawn.stage = TableStage::fitted(a, spot, dealer_spot);
             drawn.stage.table = Some(w.reference);
             let root = commands.spawn((Transform::default(), Visibility::Inherited, ChildOf(holder))).id();
             drawn.wager = Some(wagers::Wager { change: Chips { root, count: None }, placed: None });
@@ -560,7 +624,7 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
             // At head height the overhead cone ends before the dealer. Bounce
             // a little warm light across the counter, clear of the felt.
             let bounce = drawn.stage.player + Vec3::Y * 59.0 + drawn.stage.right * 15.0;
-            let face = drawn.stage.dealer + drawn.stage.forward * (17.0 * drawn.stage.scale) + Vec3::Y * 51.0;
+            let face = drawn.stage.dealer + drawn.stage.counter * (20.0 * drawn.stage.scale) + Vec3::Y * 51.0;
             let fill = SpotLight {
                 color: Color::srgb(1.0, 0.88, 0.73),
                 intensity: crate::lights::lumens(0.38, crate::sky::light_unit()),
@@ -692,6 +756,7 @@ fn pose(
                 // fading out on discard. No game RNG or card value involved.
                 let (x, y) = (since * 7.3 + k as f32 * 2.4).sin_cos();
                 tr.translation += Vec3::new(x, y, 0.0) * (0.085 * fan);
+                tr.rotation = Quat::IDENTITY.slerp(card.seat_turn, fan) * tr.rotation;
                 tr.rotate_z(0.025 * x * fan);
             }
             if let Ok(mut t) = transforms.get_mut(card.entity) {
