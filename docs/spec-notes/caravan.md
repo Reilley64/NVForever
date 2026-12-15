@@ -14,7 +14,9 @@ under `terminals\nv_caravan\` and `terminals\nv_playingcards\`, the sounds under
 AddCardToPlayer, GetMenuTargetRef), the Fallout fandom wiki's Caravan page (pasted by the
 owner, 2026-10-19), 43 screenshots of a game against Ringo taken by the owner
 (2026-10-19, kept privately in `C:\fnv-private\caravan`) and the owner's rulings of
-2026-10-19. Nothing here comes from the executable.
+2026-10-19. Additional behavioral references below name functions and lines in
+`fnv_decomp` (2b07cb3e); unqualified line numbers refer to
+`src/fallout/interface/menus/caravanmenu.cpp`.
 
 ## 1. Opening it
 
@@ -25,9 +27,8 @@ owner, 2026-10-19), 43 screenshots of a game against Ringo taken by the owner
   bare (on the speaker), with difficulty 0 or 1 and shares from 0.25 to 1 [observed: 29
   calls in the decompiled INFO results, e.g. Ringo `CaravanDeckRingo 0 0.25`, Johnson Nash
   `CaravanDeckNash 1 0.25`].
-- The difficulty is not used. How hard an opponent plays follows the share of face cards
-  (Jack, Queen, King, Joker) in its deck (§6) [owner ruling 2026-10-19: "more face cards
-  in a deck determines how difficult the opponent is for now"].
+- The NPC plays at the supplied difficulty (§6), not a level inferred from its deck
+  [observed: `CaravanMenu_Create` 4682–4685].
 - The menu's code to scripts is 1083 [documented: GECK wiki GetMenuTargetRef, "1083 The
   opponent actor in a Caravan game"]. It is a menu: the world and the game clock stand
   still (`PlayState::Menu`).
@@ -94,33 +95,32 @@ From the screenshots [observed] and the in-game help `HelpCaravanBetting` [docum
   dimmed at an ante of 0; after Auto Match with fewer caps than the bid the ante is the
   player's funds and Raise is dimmed [observed: Ringo bid 54, the player held 18; Auto
   Match gave 18, and the pot on the table was 36].
-- The opponent's bid is its currency times `maxBetPercent`, rounded down [hypothesis:
-  fits Ringo, 54 of about 216 caps at 0.25; the fandom wiki's "one quarter of their
-  currency" for merchants]. Its currency is the caps it carries and those in its merchant
-  container (XMRC) [hypothesis, as barter, menu/model.rs `Trade::stock`].
-- Auto Match sets the ante to the bid (no more than the player's funds or the opponent's).
-  Raise adds a tenth of the bid (at least 1) up to one and a half times the bid [design:
-  the fandom wiki says opponents raise to about half again their bid; the step is
-  NVForever's]. An opponent with nothing to bid plays for nothing (Accept at 0) [design].
-- Caps, NCR dollars and Legion coins are bet (§3.1).
-- The pot is twice the ante. The player's ante is taken at Accept; the winner gets the
-  pot, so the opponent's ante leaves its caps (merchant container first) when the player
-  wins, and the player's stays with the opponent when the player loses [owner ruling
-  2026-10-19: "you get caps paid out"; the order is a design choice].
+- The opening bid is the opponent's currency times `maxBetPercent`, rounded down.
+  Auto Match matches the current bid up to the player's funds. The NPC can match a
+  raise up to the unrounded opening bid plus that bid times the player's Barter / 100,
+  truncated and capped by the NPC's funds [observed: `PrepareAnteMenu` 16246–16247,
+  `CaravanMenu_QuantityMenuCallback` 293–316, `CaravanMenu_DoGamepad` 18159–18171].
+  Raise still increments by a tenth of the current bid (at least one) rather than
+  opening a quantity picker [design]. A zero NPC bid allows a free game.
+- The agreed ante is the lower offer, the displayed pot twice that. Inventory changes
+  only on settlement, by one ante from loser to winner (§3.1) [observed:
+  `PrepareDeckMenu` 3290, `PrepareGameMenu` 19069, `PrepareResultsMenu` 3597].
 
 ### 3.1 Other currencies (2026-10-19)
 
 - [documented: `HelpCaravanBetting` (MESG 0x00000186): players "are allowed to use any
   common currency available", "bottle caps are common, players may also offer NCR dollars
   or Legion coins"] Each side's funds ("Total Funds" for the player, the bid's base for the
-  opponent) are its caps plus its NCR dollars and Legion coins at their records' value: the
-  FalloutNV.esm MISC records NCRMoney5 ($5 NCR), NCRMoney20, NCRMoney100, LegionMoney1
-  (Legion Denarius) and LegionMoney25 (Legion Aureus) [documented: the records; the
-  mangled denarius is not money]. The opponent's count its merchant container's too.
-- [design] An ante is paid in caps first, then in notes and coins from the least valued
-  up, as many as the rest needs; the last one's overpay comes back as change in caps. The
-  pot is paid out in caps. Log: `caravan: the player's ante <n> paid with <c> caps, <k> x
-  $20 NCR (change <m> caps)`, and the same for the opponent's ante when the player wins.
+  opponent) are caps plus Caravan money (CMNY), **not** the similar MISC forms. Example:
+  `MoneyNCR20` (00176AC8) counts for 8 caps; `NCRMoney20` (0013A4D7) is ordinary loot.
+  [observed: FalloutNV.esm; `ComputePlayerAndTargetTotals` 3080–3120, form type 116].
+- Transfer whole CMNY items in inventory order, taking only what fits in the remaining
+  ante. The winner receives the remainder in caps even if the loser has too few caps
+  and only larger notes; no note is broken for change [observed: `TransferBarterItems`
+  8018–8111]. NVForever uses inventory FormID order, with merchant stock before carried
+  funds when paying out a player win; the exact order of the original barter list is
+  uncertain. NPC winnings go to the actor. Log example:
+  `caravan: the player's ante 54 paid with 6 caps, 6 x $20 NCR`.
 
 ## 4. Building the deck (second screen)
 
@@ -131,9 +131,11 @@ From the screenshots [observed] and the in-game help `HelpCaravanBetting` [docum
   "Randomize Caravan Deck S)" makes a new random deck, "Play Caravan F)" starts the game
   [observed: screenshots; the rows scroll left and right under the arrows]. A card owned
   twice (the same form) is offered once [documented: fandom wiki].
-- The last deck built is remembered for the next game [documented: the help].
-- Randomize picks between 30 cards and every card owned, at random [design: the
-  screenshot's random deck had 51 of 54].
+- The last selection is remembered, even if the player exits the builder with fewer
+  than 30 selected [observed: `CaravanMenu::Close` / `UpdateCardSelection` 622–649].
+- Randomize chooses 30 through one less than the number owned, or all 30 if only 30
+  are owned; selection is without replacement [observed: `CaravanMenu_DoGamepad`
+  18392–18411, `GetRandomUInt` in `bscore/bsrandom.cpp` 84–92].
 
 ## 5. The game (third screen)
 
@@ -147,29 +149,33 @@ rulings:
   caravans lie at the top, the player's below; hands and decks at the right with the
   number of cards left on each deck [observed].
 - **Opening.** In turn, each side lays one numbered card or ace on one of its own empty
-  caravans until both have three. Laying a card draws none. A side may instead discard a
-  card and draw one (Discard Card was lit with a face card chosen in the opening; the
-  help allows it; the fandom wiki says no discarding — the game's own help wins). Discard
-  Track is dimmed in the opening [observed]. The opponent goes first [observed: its 9♣
-  was down before the player's first card].
-- **Contract war.** A turn is one of: play a card from the hand and draw one; discard a
-  card from the hand and draw one; discard one of one's own caravans (all its cards).
+  caravans until both have three. Laying a card draws none. A discard draws one and
+  **keeps the turn**. Discard Track is disabled. The opponent starts [observed:
+  `CaravanMenu_DoIdle` 17179–17237, 17653–17668].
+- **Contract war.** Play a card and draw if available, discard and redraw (now
+  passing the turn), or discard a whole caravan. A hand discard requires a card
+  left in the deck and no placement in progress, including in the opening [observed:
+  `CaravanMenu_DoGamepad` 18273–18291, 18439–18455].
   Buttons: "Select Card W)", "Discard Card Q)", "Discard Track E)", "Cancel R)" (Cancel
   forfeits the game) [observed].
 - **Numbered cards and aces** go on the player's own caravans only. A caravan's suit is
   its last card's, its direction (up or down) is set by its last two cards. A card must
   carry on the direction or match the suit, and never repeat the last card's value
   [documented: the help].
+- Each caravan holds up to seven bases (numbers or aces), each with up to three face
+  cards. No face card, even a Jack, can target a full stack [observed:
+  `CaravanMenu_IsValidCardPlacement` 13094–13116].
 - **Face cards** go on a numbered card or ace in any caravan:
   - Jack: that card and every face card on it leave the table.
   - Queen: reverses the caravan's direction and makes its suit the queen's. Only on a
-    caravan's last card [hypothesis: the help speaks of "the hand", i.e. the caravan's
-    current direction and suit, which only the last card sets].
+    caravan's last card [observed: `CaravanMenu_IsValidCardPlacement` 13114–13115].
   - King: doubles the card it is on, and each further King doubles it again (10 → 20 →
     40) [owner ruling 2026-10-19].
   - Joker on an ace: every other numbered card or ace of the ace's suit leaves the table
     (with their face cards); on 2–10: every other card of that value leaves. Several
-    Jokers may go on one card [documented].
+    Jokers may go on one card [documented]. NVForever retains survivors in order;
+    it does not emulate a possible stale last slot on a full track [uncertain:
+    `CaravanMenu_DoIdle` 17493–17535].
 - **Value and sale.** A caravan's value is the sum of its numbered cards (aces 1, Kings
   doubling). A caravan is sold at 21 to 26 when it is higher than the opponent's on the
   same track, or the opponent's is not in range; tied values sell neither [documented].
@@ -177,39 +183,38 @@ rulings:
   in white [observed: buckallobill, in game, FNV 1.4.0.525]. The menu file sets no colour for the values
   (`caravan_game_menu.xml`, `CGM_*TrackNValue`) [observed]: the game's code does.
 - **The end.** The game ends when all three tracks are sold; the side with two or three
-  wins the pot [documented]. A side that runs out of cards (no card in the hand and none
-  in the deck) loses [owner ruling 2026-10-19]. Cancel forfeits (a loss).
-- Top right: "Ante Pot:", "Net Total:" (the player's net against this opponent) and
-  "Win/Loss:" (games won and lost against it) [observed].
+  wins the pot. If sales do not settle it, either side with no hand **and** no deck
+  loses before the next move [observed: `CheckCaravanResult` 14277–14327,
+  `CaravanMenu_DoIdle` 17627–17652]. Cancel forfeits (a loss).
+- Top right: "Ante Pot:", "Net Total:" and "Win/Loss:" show this game's pot and
+  lifetime NPC results [observed: `PrepareGameMenu` 19066–19074].
 
 ## 6. The opponent
 
-Not the original's (unknown: it is in the executable) [design]:
-
-- Skill from 0 to 1 from the share of face cards in its deck: 10 % or fewer → 0, 35 % or
-  more → 1, in between in proportion [design, owner ruling 2026-10-19; a full 54-card
-  set holds 14 face cards, 26 %, skill 0.64].
-- Each turn it scores every legal move by the position after it (its caravans sold and
-  winning, close to 21–26, none over 26, the player's sold caravans broken) and takes the
-  best; the less skill, the more random noise on the scores and the less it attacks the
-  player's caravans with face cards [design].
+- `vanilla_ai::choose` uses the requested difficulty. Opening preferences depend on
+  the hand; during contract war, building, repair and attack priorities compete
+  before fallback discards [observed: `CaravanMenu_ProcessAI` in
+  `src/staging/blk_00740000_od.cpp` 1494–2498]. Equal priority uses scan order
+  [hypothesis]; no Luck bonus or random score noise. If the NPC has no legal
+  move (for example, only faces and no draw pile in the opening), it forfeits
+  rather than hanging the menu [design].
 - It takes a moment over each move (0.8 to 1.4 s) [design].
-- What that gives the shipped decks [observed: `crates/fnv-game/tests/caravan_data.rs`
-  on the ten masters]: Ringo's (0x0015D7A2, 30 cards, 5 face cards) 0.27, Private Erwin's
-  and Quartermaster Mayes' 0.30, Lacey's 0.33, Isaac's 0.56, Dale Barton's and Ambassador
-  Crocker's 0.60, Jules' 0.64, Little Buster's 0.88, Johnson Nash's "Mojave Express
-  Spectacular" (52 cards, 28 face cards) and No-bark Noonan's (0x0017B41B, also named
-  "Ringo's Caravan Deck") 1.0. The fandom wiki's note that Johnson Nash plays many face
-  cards fits.
+- The previous position-scoring heuristic remains for the test aid's player and
+  explicit Better Caravan AI options (§9). Only the latter derive NPC skill from
+  deck face-card share (10% or less → 0, 35% or more → 1) [design].
 
 ## 7. Results (last screen)
 
 "Press Any Button to Continue", "Winnings to Date:", "Losses to Date:", "Win/Loss
-Totals:", "Biggest Ante Pot Won:" over the betting table [observed]. NVForever keeps these
-per opponent (`PlayerState::caravan.records`, saved) [hypothesis: the screenshot after the
-first game against Ringo reads 18, 0, 1/0, 18].
+Totals:", "Biggest Ante Pot Won:" over the betting table [observed]. The results
+are lifetime totals. Each game contributes a single ante to winnings or losses,
+and the largest win is also a single ante, not the doubled pot [observed:
+`PrepareResultsMenu` 3514–3577]. Existing per-opponent records remain in saves;
+`CaravanState::totals` combines them without a migration.
 
-Misc statistics: Caravan Games Won and Caravan Games Lost are counted (misc-stats.md).
+Each NPC result counts Caravan Games Won (37) or Lost (38) once, via the existing
+`count_stat` → `challenge_stat` path. These are the misc stats named by the Caravan
+challenges [observed: FalloutNV.esm CHAL 00165777, 00165778, 0016BA4E; type 11].
 
 ## 8. Not built
 
@@ -226,7 +231,6 @@ Misc statistics: Caravan Games Won and Caravan Games Lost are counted (misc-stat
   Moves slide: a card played goes from the hand to its place (the opponent's turns face up
   on the way), a card drawn comes from the deck, a card thrown away leaves off the left.
   The bet, deck building and results screens stay flat.
-- The Caravan challenges (NVChallengeCaravanWin, …Lost, …Master).
 - The help messages are shown once each, over the screen they explain (betting, deck
   building, the opening, the contract war) [hypothesis: the original's tutorial timing
   is unknown].
@@ -268,8 +272,8 @@ source code were never consulted.
   Better Caravan v1.9 shipped `Data\NVSE\Plugins\BetterCaravan.ini` ("; fix various
   oversights in the AI", "; make various changes to improve NPC win detection");
   **design: `bAiFixes` and `bImprovedAI` are NVForever's own scoring heuristics on top of
-  §6's `evaluate`/`choose`, NOT Better Caravan's AI implementation**]:
-  - When both are off, `choose_with_config` delegates directly to vanilla `choose`.
+  `evaluate`/`choose`, NOT Better Caravan's AI implementation**]:
+  - When both are off, the NPC uses `vanilla_ai::choose`, even with visual options on.
   - `bAiFixes` [design: NVForever heuristic]: deterministically prefers immediate wins
     and avoids immediate losses without noise/attack penalties overriding them; rewards
     busting an opponent caravan over 26 and penalizes sabotaging one's own winning

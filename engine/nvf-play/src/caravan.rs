@@ -4,14 +4,9 @@
 //! opponent are `fnv_game::caravan`; `screen` draws it flat from the game's textures.
 //!
 //! - Refused, with a corner message, while the player owns fewer than 30 cards.
-//! - The ante is taken from the player's caps when the game starts (Play Caravan); the
-//!   winner gets the pot (caravan.md §3). Leaving before then costs nothing; Cancel during
-//!   the game forfeits (pressed twice).
-//! - Bets in any currency (caravan.md §3.1, 2026-10-19) [documented: `HelpCaravanBetting`,
-//!   "players may also offer NCR dollars or Legion coins"]: each side's funds are its caps
-//!   and its NCR dollars and Legion coins at their records' value ([`CURRENCY`]); an ante
-//!   is paid in caps first, then in notes and coins from the least valued up, the change
-//!   of the last one given back in caps ([`pay_plan`]) [design]. The pot is paid in caps.
+//! - Leaving before Play Caravan costs nothing; Cancel during the game forfeits (pressed
+//!   twice). At settlement the loser pays one ante, first in whole Caravan currency
+//!   items (CMNY), then in caps (caravan.md §3.1).
 //! - The help messages come up once each, over the screen they explain.
 //! - It is a `PlayState::Menu`: the world and the game clock stand still.
 //!
@@ -38,8 +33,8 @@
 //! `caps:<n>` (the player carries that many caps), `cards:<deck hex>` (every card of a
 //! CDCK deck given to the player, as AddCardToPlayer), `open:<actor hex>:<deck hex>[:<share>]`
 //! (as ShowCaravanMenu on that actor), `match`, `raise`, `accept`, `add`, `remove`,
-//! `randomize`, `play`, `auto` (the player's side plays by the opponent's rules from then
-//! on, help boxes close by themselves and the results go on after [`AUTO_RESULTS`]),
+//! `randomize`, `play`, `auto` (the test heuristic plays the player's side from then on,
+//! help boxes close by themselves and the results go on after [`AUTO_RESULTS`]),
 //! `forfeit`, `help` (closes the help box), `continue`, `exit`, `tie:<value>` (the second
 //! track's caravans, NEW RENO and REDDING, rebuilt from each side's own deck to that value,
 //! a tie seen in game on 2026-11-15; test only). At exit, when the menu was asked for: "caravan
@@ -258,7 +253,7 @@ pub struct Session {
     pub opponent_name: String,
     pub deck_form: FormId,
     pub opponent_deck: Vec<Card>,
-    pub skill: f32,
+    pub difficulty: i32,
     pub stage: Stage,
     pub bet: Bet,
     /// Every card the player owns, each form once, in the builder's order.
@@ -272,7 +267,7 @@ pub struct Session {
     pub pick: Pick,
     /// Cancel was pressed once with nothing chosen: again forfeits.
     pub forfeit_armed: bool,
-    /// The player's games against this opponent.
+    /// Lifetime totals for NPC games; co-op keeps its own record.
     pub record: Record,
     pub status: Option<String>,
     pub help: Option<Help>,
@@ -283,7 +278,7 @@ pub struct Session {
     /// The game ended then.
     pub over_at: Option<f32>,
     pub leaving: Option<(f32, &'static str)>,
-    /// The ante was taken (the game started).
+    /// The game started and leaving now forfeits the ante.
     pub staked: bool,
     settled: bool,
     pub auto: bool,
@@ -419,7 +414,7 @@ impl Session {
                 let g = self.game.as_ref();
                 let opening = g.is_some_and(|g| g.phase == Phase::Opening);
                 let select = mine && (matches!(self.pick, Pick::Place { .. } | Pick::Track { .. }) || self.hand_moves(self.hand).next().is_some());
-                let discard = mine && !matches!(self.pick, Pick::Track { .. });
+                let discard = mine && matches!(self.pick, Pick::Hand) && g.is_some_and(|g| g.legal(PLAYER, Move::Discard { card: self.hand }).is_ok());
                 let track = mine && !opening && g.is_some_and(|g| g.sides[PLAYER].caravans.iter().any(|c| !c.is_empty()));
                 vec![
                     (tr("Select Card"), self.hint(&[KeyW]), CaravanInput::Select, select),
@@ -723,25 +718,6 @@ fn seed(opponent: FormId, now: f32) -> u64 {
     t ^ ((opponent.0 as u64) << 20) ^ now.to_bits() as u64
 }
 
-/// The currencies other than caps a bet may use [documented: `HelpCaravanBetting`; the
-/// FalloutNV.esm MISC records NCRMoney5, NCRMoney20, NCRMoney100, LegionMoney1 (Legion
-/// Denarius) and LegionMoney25 (Legion Aureus); the mangled denarius is no currency], and
-/// the caravan money (CMNY) records of the same notes and coins, MoneyNCR5, MoneyNCR20,
-/// MoneyNCR100, MoneyLegion1 and MoneyLegion25, which are the ones the world's
-/// inventories hold [observed: FalloutNV.esm; `fnv_sim::forms::Item::money`].
-pub const CURRENCY: [FormId; 10] = [
-    FormId(0x0013_A4D6),
-    FormId(0x0013_A4D7),
-    FormId(0x0013_A4D8),
-    FormId(0x0013_7B9D),
-    FormId(0x0013_A4D9),
-    FormId(0x0017_6AC6),
-    FormId(0x0017_6AC8),
-    FormId(0x0017_6AC9),
-    FormId(0x0017_6AC4),
-    FormId(0x0017_6AC7),
-];
-
 /// What one side holds to bet: its caps, and each currency it carries as (item, count,
 /// value in caps).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -753,7 +729,7 @@ pub struct Purse {
 impl Purse {
     /// Caps and the notes' and coins' worth.
     pub fn worth(&self) -> u32 {
-        self.caps.saturating_add(self.notes.iter().map(|&(_, n, v)| n.saturating_mul(v)).sum::<u32>())
+        self.notes.iter().fold(self.caps, |sum, &(_, n, v)| sum.saturating_add(n.saturating_mul(v)))
     }
 }
 
@@ -762,88 +738,67 @@ impl Purse {
 pub struct Payment {
     pub caps: u32,
     pub notes: Vec<(FormId, u32)>,
-    /// Caps given back for the last note's or coin's overpay.
-    pub change: u32,
-    /// What could not be paid (the purse was short).
+    /// Part of the cap remainder not covered by the loser's available caps.
     pub short: u32,
 }
 
-/// Pay `amount` from `purse`: caps first, then notes and coins from the least valued up,
-/// as many of each as the rest needs; the overpay of the last comes back as change.
+/// Take as many whole notes and coins as fit in inventory order, then caps.
 pub fn pay_plan(purse: &Purse, amount: u32) -> Payment {
-    let caps = purse.caps.min(amount);
-    let mut rest = amount - caps;
-    let mut notes: Vec<(FormId, u32, u32)> = purse.notes.iter().filter(|n| n.1 > 0 && n.2 > 0).copied().collect();
-    notes.sort_by_key(|&(id, _, v)| (v, id.0));
-    let mut out = Payment { caps, ..Default::default() };
-    for (id, count, value) in notes {
-        if rest == 0 {
-            break;
-        }
-        let n = count.min(rest.div_ceil(value));
-        out.notes.push((id, n));
-        let paid = n * value;
-        if paid >= rest {
-            out.change = paid - rest;
-            rest = 0;
-        } else {
-            rest -= paid;
+    let mut out = Payment::default();
+    let mut rest = amount;
+    for &(id, count, value) in &purse.notes {
+        let Some(fit) = rest.checked_div(value) else { continue };
+        let n = count.min(fit);
+        if n > 0 {
+            out.notes.push((id, n));
+            rest -= n * value;
         }
     }
-    out.short = rest;
+    out.caps = rest.min(purse.caps);
+    out.short = rest - out.caps;
     out
 }
 
 /// The caps and currency of `holders` (an actor and its merchant container) [hypothesis:
 /// the container's as barter counts it, menu/model.rs `Trade::stock`].
 fn purse_of(world: &mut fnv_sim::World<'_>, forms: &fnv_sim::forms::FormStore, holders: &[FormId]) -> Purse {
-    let mut count = |h: FormId, i: FormId| world.item_count(h, i).unwrap_or(0).max(0) as u32;
-    let caps = holders.iter().map(|&h| count(h, CAPS)).sum();
-    let mut notes = Vec::new();
-    for c in CURRENCY {
-        let n: u32 = holders.iter().map(|&h| count(h, c)).sum();
-        let v = forms.item(c).and_then(|it| it.worth()).unwrap_or(0).max(0) as u32;
-        if n > 0 && v > 0 {
-            notes.push((c, n, v));
-        }
-    }
-    Purse { caps, notes }
-}
-
-/// Take `amount` from `holders` (in that order) by [`pay_plan`]; the change goes to the
-/// first. Returns the payment for the log.
-fn pay(world: &mut fnv_sim::World<'_>, forms: &fnv_sim::forms::FormStore, holders: &[FormId], amount: u32) -> Payment {
-    let plan = pay_plan(&purse_of(world, forms, holders), amount);
-    let mut take = |item: FormId, mut n: u32| {
-        for &h in holders {
-            let have = world.item_count(h, item).unwrap_or(0).max(0) as u32;
-            let k = have.min(n);
-            if k > 0 {
-                let _ = world.remove_item(h, item, k as i32);
-                n -= k;
+    let mut purse = Purse::default();
+    for &holder in holders {
+        let Ok(inv) = world.inventory_mut(holder) else { continue };
+        for (id, count) in inv.iter().filter(|&(_, n)| n > 0) {
+            if id == CAPS {
+                purse.caps += count as u32;
+            } else if let Some(value) = forms.item(id).and_then(|item| item.money).filter(|&v| v > 0) {
+                purse.notes.push((id, count as u32, value as u32));
             }
         }
-    };
-    take(CAPS, plan.caps);
-    for &(id, n) in &plan.notes {
-        take(id, n);
     }
-    if plan.change > 0 {
-        if let Some(&first) = holders.first() {
-            let _ = world.add_item(first, CAPS, plan.change as i32);
+    purse
+}
+
+/// Transfer one ante at settlement. The winner receives the whole cap remainder
+/// even if the loser's only remaining currency is too large to split.
+fn pay(world: &mut fnv_sim::World<'_>, forms: &fnv_sim::forms::FormStore, holders: &[FormId], winner: FormId, amount: u32) -> Payment {
+    let plan = pay_plan(&purse_of(world, forms, holders), amount);
+    for (item, mut n) in plan.notes.iter().copied().chain([(CAPS, plan.caps)]) {
+        for &h in holders {
+            if n == 0 {
+                break;
+            }
+            n -= world.transfer(h, winner, item, caps_i32(n)).unwrap_or(0) as u32;
         }
+    }
+    if plan.short > 0 {
+        let _ = world.add_item(winner, CAPS, caps_i32(plan.short));
     }
     plan
 }
 
-/// A payment for the log: "54 caps", "18 caps, 3 x 0x0013A4D7 (change 2 caps)".
+/// A payment for the log: "54 caps", "6 caps, 6 x $20 NCR".
 fn payment_text(p: &Payment, forms: &fnv_sim::forms::FormStore) -> String {
     let mut parts = vec![format!("{} caps", p.caps)];
     parts.extend(p.notes.iter().map(|&(id, n)| format!("{n} x {}", crate::menu::model::record_name(forms, id))));
     let mut t = parts.join(", ");
-    if p.change > 0 {
-        t.push_str(&format!(" (change {} caps)", p.change));
-    }
     if p.short > 0 {
         t.push_str(&format!(" ({} short)", p.short));
     }
@@ -852,10 +807,10 @@ fn payment_text(p: &Payment, forms: &fnv_sim::forms::FormStore) -> String {
 
 /// The caps and currency an actor can bet: its own and its merchant container's
 /// (caravan.md §3).
-fn caps_of(sim: &mut SimState, actor: FormId) -> (u32, Option<FormId>) {
+fn caps_of(sim: &mut SimState, actor: FormId) -> u32 {
     let stock = sim.refs.get(actor).and_then(|p| p.merchant_container);
     let holders: Vec<FormId> = std::iter::once(actor).chain(stock).collect();
-    (purse_of(&mut sim.world, sim.forms, &holders).worth(), stock)
+    purse_of(&mut sim.world, sim.forms, &holders).worth()
 }
 
 /// The line shown when the menu does not open [hypothesis: the words are NVForever's].
@@ -905,7 +860,7 @@ fn open(
     let now = time.elapsed_secs();
     let mut rng = ChaCha8Rng::seed_from_u64(aid.seed.unwrap_or_else(|| seed(r.opponent, now)));
     let opponent_deck = rules::cards_of(&rt.game, &deck_def.cards);
-    let skill = rules::skill(&opponent_deck);
+
     // The opponent's name as shown everywhere (`SimState::ref_name`: SetActorFullName,
     // the template's name).
     let base = sim.world.get(r.opponent).map(|s| s.base).unwrap_or(r.opponent);
@@ -913,8 +868,9 @@ fn open(
     let forms = sim.forms;
     let purse = purse_of(&mut sim.world, forms, &[FormId::PLAYER_REF]);
     let funds = purse.worth();
-    let (opponent_funds, _) = caps_of(&mut sim, r.opponent);
-    let bet = Bet::new(funds, opponent_funds, r.max_bet_share);
+    let opponent_funds = caps_of(&mut sim, r.opponent);
+    let barter = with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::BARTER)) as f32;
+    let bet = Bet::new(funds, opponent_funds, r.max_bet_share, barter);
     let mut textures = HashMap::new();
     let mut card_ranks = HashMap::new();
     for f in owned.iter().chain(deck_def.cards.iter()) {
@@ -940,9 +896,9 @@ fn open(
         );
     }
     let deck = rules::saved_deck(&rt.game);
-    let record = rt.game.player.caravan.records.get(&r.opponent).copied().unwrap_or_default();
+    let record = rt.game.player.caravan.totals();
     info!(
-        "caravan: open against {opponent_name} ({}): deck {:?} ({}, {} cards, skill {skill:.2}, difficulty {} not used), bid {} of {opponent_funds} caps at {:.2}; the player has {funds} caps ({} in caps, {} in NCR dollars and Legion coins), {} cards owned, a saved deck of {}",
+        "caravan: open against {opponent_name} ({}): deck {:?} ({}, {} cards, difficulty {}), bid {} of {opponent_funds} caps at {:.2}; the player has {funds} caps ({} in caps, {} in NCR dollars and Legion coins), {} cards owned, a saved deck of {}",
         r.opponent,
         deck_def.name,
         r.deck,
@@ -962,7 +918,7 @@ fn open(
         opponent_name,
         deck_form: r.deck,
         opponent_deck,
-        skill,
+        difficulty: r.difficulty,
         stage: Stage::Bet,
         bet,
         owned,
@@ -1183,6 +1139,9 @@ fn apply(
                 s.show_help(rt, rules::Help::Deck, &bindings);
             }
             (Stage::Bet | Stage::Deck, CaravanInput::Exit) => {
+                if s.stage == Stage::Deck && s.pvp.is_none() {
+                    rt.game.player.caravan.deck = s.deck.clone();
+                }
                 s.tell_left();
                 s.begin_leaving(now, "the player left before the game")
             }
@@ -1230,7 +1189,7 @@ fn apply(
                     send_deck(s, rt, &mut sim, &mut sounds);
                     continue;
                 }
-                start_game(s, rt, &mut sim, now, &bindings);
+                start_game(s, rt, now, &bindings);
                 stats.games += 1;
                 sound(&mut sounds, UiEvent::Accepted);
             }
@@ -1269,13 +1228,10 @@ fn apply(
     }
 }
 
-/// The ante taken, the deck saved and both decks dealt.
-fn start_game(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, now: f32, bindings: &crate::bindings::Bindings) {
+/// Save the deck and deal. The wager changes hands only when a result is known.
+fn start_game(s: &mut Session, rt: &mut crate::script::Runtime, now: f32, bindings: &crate::bindings::Bindings) {
     rt.game.player.caravan.deck = s.deck.clone();
     let ante = s.bet.ante;
-    let forms = sim.forms;
-    let paid = with_world(rt, sim, |rt| pay(&mut rt.game.world, forms, &[FormId::PLAYER_REF], ante));
-    info!("caravan: the player's ante {ante} paid with {}", payment_text(&paid, forms));
     s.staked = true;
     let player_forms = if s.better.mod_card_count > 0 {
         let modified = rules::apply_deck_mod(&s.deck, &s.owned, s.better.mod_card_mode, s.better.mod_card_count, &mut s.rng);
@@ -1294,7 +1250,7 @@ fn start_game(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimSta
     };
     let player = rules::cards_of(&rt.game, &player_forms);
     let game = Game::new(player, s.opponent_deck.clone(), &mut s.rng);
-    info!("caravan: game {} against {}: the player's deck {} cards, the opponent's {} (skill {:.2}); ante {ante} taken", s.record.won + s.record.lost + 1, s.opponent_name, player_forms.len(), s.opponent_deck.len(), s.skill);
+    info!("caravan: game {} against {}: the player's deck {} cards, the opponent's {} (difficulty {}); ante {ante}", s.record.won + s.record.lost + 1, s.opponent_name, player_forms.len(), s.opponent_deck.len(), s.difficulty);
     s.game = Some(game);
     s.stage = Stage::Play;
     s.status = None;
@@ -1392,7 +1348,7 @@ fn open_pvp(
         opponent_name: o.name.clone(),
         deck_form: FormId(0),
         opponent_deck: Vec::new(),
-        skill: 0.0,
+        difficulty: 0,
         stage: Stage::Bet,
         bet: stake.as_bet(),
         owned,
@@ -1819,16 +1775,7 @@ fn player_input(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimS
         (CaravanInput::Place(i), Pick::Place { moves, .. }) => chosen = moves.get(i).copied(),
         (CaravanInput::Place(i), Pick::Track { tracks, .. }) => chosen = tracks.get(i).map(|&track| Move::DiscardTrack { track }),
         (CaravanInput::Select | CaravanInput::DiscardTrack, Pick::Track { tracks, at }) => chosen = tracks.get(at).map(|&track| Move::DiscardTrack { track }),
-        (CaravanInput::Discard, Pick::Hand | Pick::Place { .. }) if hand_len > 0 => {
-            let card = match s.pick {
-                Pick::Place { moves: ref m, .. } => match m.first() {
-                    Some(Move::Play { card, .. }) => *card,
-                    _ => s.hand,
-                },
-                _ => s.hand,
-            };
-            chosen = Some(Move::Discard { card });
-        }
+        (CaravanInput::Discard, Pick::Hand) if hand_len > 0 => chosen = Some(Move::Discard { card: s.hand }),
         (CaravanInput::DiscardTrack, Pick::Hand | Pick::Place { .. }) => {
             let tracks: Vec<usize> = s.game.as_ref().map(|g| g.moves_for(PLAYER).into_iter().filter_map(|m| if let Move::DiscardTrack { track } = m { Some(track) } else { None }).collect()).unwrap_or_default();
             if tracks.is_empty() {
@@ -1892,7 +1839,12 @@ fn make_move(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimStat
     }
     s.pick = Pick::Hand;
     let hand_len = s.game.as_ref().map_or(0, |g| g.sides[PLAYER].hand.len());
-    s.hand = s.hand.min(hand_len.saturating_sub(1));
+    let last = hand_len.saturating_sub(1);
+    s.hand = if by == PLAYER && matches!(m, Move::Discard { .. }) && s.game.as_ref().is_some_and(|g| g.phase == Phase::Opening) {
+        last
+    } else {
+        s.hand.min(last)
+    };
     let next_player = s.game.as_ref().is_some_and(|g| g.turn == PLAYER);
     s.think_until = now + if s.auto && next_player { AUTO_SECONDS } else { think(&mut s.rng) };
     if let Some((winner, end)) = over {
@@ -1937,7 +1889,7 @@ fn forfeit(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState,
     settle(s, rt, sim, OPPONENT, End::Forfeit, now, stats, sounds);
 }
 
-/// The pot to the winner, the record and the statistics (caravan.md §3, §7).
+/// The loser's ante to the winner, the record and the statistics (caravan.md §3, §7).
 #[allow(clippy::too_many_arguments)]
 fn settle(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, winner: usize, end: End, now: f32, stats: &mut CaravanStats, sounds: &mut MessageWriter<UiSound>) {
     if s.settled {
@@ -1950,24 +1902,19 @@ fn settle(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, 
         return;
     }
     let ante = s.bet.ante;
-    let (_, stock) = caps_of(sim, s.opponent);
     let opponent = s.opponent;
     let forms = sim.forms;
+    let stock = sim.refs.get(opponent).and_then(|p| p.merchant_container);
     let paid = with_world(rt, sim, |rt| {
         let w = &mut rt.game.world;
         if winner == PLAYER {
-            let _ = w.add_item(FormId::PLAYER_REF, CAPS, (ante * 2) as i32);
-            // The opponent's ante: its merchant container's first, then its own.
             let holders: Vec<FormId> = stock.into_iter().chain(std::iter::once(opponent)).collect();
-            Some(pay(w, forms, &holders, ante))
+            pay(w, forms, &holders, FormId::PLAYER_REF, ante)
         } else {
-            let _ = w.add_item(stock.unwrap_or(opponent), CAPS, ante as i32);
-            None
+            pay(w, forms, &[FormId::PLAYER_REF], opponent, ante)
         }
     });
-    if let Some(p) = paid {
-        info!("caravan: the opponent's ante {ante} paid with {}", payment_text(&p, forms));
-    }
+    info!("caravan: the {}'s ante {ante} paid with {}", side_name(Game::other(winner)), payment_text(&paid, forms));
     let mut record = rt.game.player.caravan.records.get(&opponent).copied().unwrap_or_default();
     if winner == PLAYER {
         record.won += 1;
@@ -1984,7 +1931,7 @@ fn settle(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, 
         stats.net -= ante as i64;
     }
     rt.game.player.caravan.records.insert(opponent, record);
-    s.record = record;
+    s.record = rt.game.player.caravan.totals();
     // Each result one whole text, so a translation need not join pieces (#3146).
     let with: &[(&str, &dyn std::fmt::Display)] = &[("ante", &ante)];
     let line = match (winner, end) {
@@ -1995,10 +1942,23 @@ fn settle(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, 
         (_, End::OutOfCards) => trf("You are out of cards. You lose {ante} caps.", with),
         (_, End::Forfeit) => trf("You forfeit. You lose {ante} caps.", with),
     };
-    info!("caravan: game over: {} wins ({end:?}); ante {ante}; record {}/{} against {}, net {}; on screen: {line:?}", side_name(winner), s.record.won, s.record.lost, s.opponent_name, s.record.net());
+    info!("caravan: game over: {} wins ({end:?}); ante {ante}; lifetime record {}/{}, net {}; on screen: {line:?}", side_name(winner), s.record.won, s.record.lost, s.record.net());
     s.status = Some(line);
     s.pick = Pick::Hand;
     sounds.write(UiSound { menu: UiMenu::Caravan, event: UiEvent::RoundOver { won: winner == PLAYER } });
+}
+
+/// Only opt-in Better Caravan AI uses deck-derived skill. Visual options do not
+/// change which moves the vanilla opponent makes.
+fn choose_move(s: &mut Session) -> Option<Move> {
+    let g = s.game.as_ref()?;
+    let by = g.turn;
+    if by == OPPONENT && !s.better.ai_fixes && !s.better.improved_ai {
+        rules::vanilla_ai::choose(g, by, s.difficulty, &mut s.rng)
+    } else {
+        let skill = if by == PLAYER { AUTO_SKILL } else { rules::skill(&s.opponent_deck) };
+        rules::choose_with_config(g, by, skill, &s.better, &mut s.rng)
+    }
 }
 
 /// The opponent's moves (and the player's under `auto`), the results after the game,
@@ -2057,16 +2017,24 @@ fn step(time: AidTime, mut screen: ResMut<CaravanScreen>, mut sim: ResMut<SimSta
     if by == OPPONENT && s.pvp.is_some() {
         return;
     }
-    let skill = if by == PLAYER { AUTO_SKILL } else { s.skill };
-    let Some(m) = rules::choose_with_config(g, by, skill, &s.better, &mut s.rng) else { return };
+    let Some(m) = choose_move(s) else {
+        // An NPC can run out of replacements with only faces in its opening
+        // hand. Don't leave the player waiting for a move that cannot be made.
+        if by == OPPONENT {
+            let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
+            s.game.as_mut().unwrap().forfeit(by);
+            settle(s, rt, &mut sim, PLAYER, End::Forfeit, now, &mut stats, &mut sounds);
+        }
+        return;
+    };
     if s.better.debug {
         info!(
-            "caravan [BetterCaravan debug]: AI ({}, skill {:.2}, ai_fixes={}, improved_ai={}) chose {}",
+            "caravan [BetterCaravan debug]: AI ({}, difficulty {}, ai_fixes={}, improved_ai={}) chose {}",
             side_name(by),
-            skill,
+            s.difficulty,
             s.better.ai_fixes,
             s.better.improved_ai,
-            describe(g, by, m)
+            describe(s.game.as_ref().unwrap(), by, m)
         );
     }
     let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
@@ -2118,9 +2086,9 @@ fn report_progress_fixture_for_tests() -> Session {
         opponent_name: "Other".into(),
         deck_form: FormId(43),
         opponent_deck: vec![],
-        skill: 0.5,
+        difficulty: 0,
         stage: Stage::Bet,
-        bet: Bet::new(100, 100, 0.5),
+        bet: Bet::new(100, 100, 0.5, 50.0),
         owned: vec![],
         deck: vec![],
         cursor: 0,
@@ -2157,9 +2125,9 @@ pub fn report_progress_fixture(step: usize) -> CaravanScreen {
         opponent_name: String::new(),
         deck_form: FormId(43),
         opponent_deck: vec![],
-        skill: 50.0,
+        difficulty: 0,
         stage: if step >= 1 { Stage::Deck } else { Stage::Bet },
-        bet: Bet::new(100, 100, 0.5),
+        bet: Bet::new(100, 100, 0.5, 50.0),
         owned: vec![],
         deck: if step >= 2 { vec![FormId(44)] } else { vec![] },
         cursor: usize::from(step >= 3),
@@ -2315,20 +2283,52 @@ mod tests {
     }
 
     #[test]
-    fn an_ante_is_paid_in_caps_then_the_least_valued_notes() {
+    fn an_ante_uses_whole_currency_in_inventory_order_then_caps() {
         let (ncr5, ncr20, aureus) = (FormId(1), FormId(2), FormId(3));
         let purse = Purse { caps: 10, notes: vec![(ncr20, 3, 8), (ncr5, 2, 2), (aureus, 1, 100)] };
         assert_eq!(purse.worth(), 10 + 24 + 4 + 100);
-        // Caps cover it.
-        assert_eq!(pay_plan(&purse, 7), Payment { caps: 7, ..Default::default() });
-        // 10 caps, both $5 notes (4), then one $20 note (8) for the last 1: change 7.
-        assert_eq!(pay_plan(&purse, 15), Payment { caps: 10, notes: vec![(ncr5, 2), (ncr20, 1)], change: 7, short: 0 });
-        // Everything but the aureus, then the aureus.
-        let p = pay_plan(&purse, 50);
-        assert_eq!(p.notes, vec![(ncr5, 2), (ncr20, 3), (aureus, 1)]);
-        assert_eq!((p.change, p.short), (100 - 12, 0));
-        // More than the purse holds.
-        assert_eq!(pay_plan(&Purse { caps: 3, notes: vec![] }, 5).short, 2);
+        assert_eq!(pay_plan(&purse, 7), Payment { caps: 3, notes: vec![(ncr5, 2)], short: 0 });
+        assert_eq!(pay_plan(&purse, 15), Payment { caps: 3, notes: vec![(ncr20, 1), (ncr5, 2)], short: 0 });
+        // A 100-cap coin doesn't fit: no change, only the ten available caps taken.
+        assert_eq!(pay_plan(&purse, 50), Payment { caps: 10, notes: vec![(ncr20, 3), (ncr5, 2)], short: 12 });
+    }
+
+    #[test]
+    fn npc_uses_requested_difficulty_unless_better_caravan_ai_is_enabled() {
+        let mut s = report_progress_fixture_for_tests();
+        s.opponent_deck = pvp_deck(0x200);
+        let mut game = Game::new(pvp_deck(0x100), s.opponent_deck.clone(), &mut s.rng);
+        game.sides[OPPONENT].hand = ["9h", "7d", "2s", "5c", "3h", "Jd", "Qs", "Kd"].map(|c| Card::parse(c).unwrap()).to_vec();
+        s.game = Some(game);
+        s.better.preview_move_result = true;
+        for difficulty in [0, 1, 2, 3] {
+            s.difficulty = difficulty;
+            let mut rng = s.rng.clone();
+            let expected = rules::vanilla_ai::choose(s.game.as_ref().unwrap(), OPPONENT, difficulty, &mut rng);
+            assert!(expected.is_some());
+            assert_eq!(choose_move(&mut s), expected);
+            assert_eq!(s.rng.next_u32(), rng.next_u32());
+        }
+        s.better.ai_fixes = true;
+        let mut rng = s.rng.clone();
+        let expected = rules::choose_with_config(s.game.as_ref().unwrap(), OPPONENT, rules::skill(&s.opponent_deck), &s.better, &mut rng);
+        assert_eq!(choose_move(&mut s), expected);
+        assert_eq!(s.rng.next_u32(), rng.next_u32());
+    }
+
+    #[test]
+    fn discard_button_requires_a_replacement_and_no_pending_placement() {
+        let mut s = report_progress_fixture_for_tests();
+        s.stage = Stage::Play;
+        let (_, g) = two_games(7);
+        s.game = Some(g);
+        let enabled = |s: &Session| s.buttons().iter().any(|(_, _, cmd, enabled)| *cmd == CaravanInput::Discard && *enabled);
+        assert!(enabled(&s));
+        s.pick = Pick::Place { moves: vec![], at: 0 };
+        assert!(!enabled(&s));
+        s.pick = Pick::Hand;
+        s.game.as_mut().unwrap().sides[PLAYER].deck.clear();
+        assert!(!enabled(&s));
     }
 
     #[test]
@@ -2514,9 +2514,9 @@ mod tests {
             opponent_name: "Ringo".into(),
             deck_form: FormId(2),
             opponent_deck: vec![],
-            skill: 0.3,
+            difficulty: 0,
             stage: Stage::Play,
-            bet: Bet::new(100, 100, 0.25),
+            bet: Bet::new(100, 100, 0.25, 50.0),
             owned: vec![king_form, num_form],
             deck: vec![],
             cursor: 0,
@@ -2608,7 +2608,7 @@ mod pvp_flow {
         fn new(leads: bool, ante: u32, caps: i32) -> Rig {
             let mut script = ScriptState::over_plugins_with(&[], defs);
             let rt = script.rt.as_mut().unwrap();
-            let mut sim = crate::sim::test_world::sim(vec![crate::sim::test_world::item_base(CAPS.0)], Vec::new());
+            let mut sim = crate::sim::test_world::sim(vec![crate::sim::test_world::item_base(CAPS.0)], vec![crate::sim::test_world::placed(42, FormId::PLAYER_BASE.0)]);
             with_world(rt, &mut sim, |rt| {
                 let _ = rt.game.world.add_item(FormId::PLAYER_REF, CAPS, caps);
             });
@@ -2674,8 +2674,78 @@ mod pvp_flow {
             let rt = self.app.world().resource::<ScriptState>().rt.as_ref().unwrap();
             let g = deal_pvp(true, rules::cards_of(&rt.game, &forms(MINE)), rules::cards_of(&rt.game, &forms(THEIRS)), 7);
             assert_eq!(g.turn, OPPONENT);
-            rules::choose(&g, OPPONENT, 0.5, &mut ChaCha8Rng::seed_from_u64(1)).expect("a first move")
+            g.moves_for(OPPONENT).into_iter().find(|m| matches!(m, Move::Play { .. })).expect("an opening placement")
         }
+    }
+
+    #[test]
+    fn leaving_the_npc_deck_builder_keeps_an_unfinished_selection_without_betting() {
+        let mut r = Rig::new(true, 0, 100);
+        r.s().pvp = None;
+        r.s().deck.truncate(12);
+        let selected = r.s().deck.clone();
+        r.press(CaravanInput::Exit);
+        assert_eq!(r.caps(), 100);
+        let rt = r.app.world().resource::<ScriptState>().rt.as_ref().unwrap();
+        assert_eq!(rt.game.player.caravan.deck, selected);
+        assert!(rt.game.player.caravan.records.is_empty());
+    }
+
+    #[test]
+    fn npc_ante_is_transferred_and_recorded_once_only_on_settlement() {
+        let mut r = Rig::new(true, 0, 100);
+        let s = r.s();
+        s.pvp = None;
+        s.bet.ante = 25;
+        s.opponent_deck = vec![Card::parse("5h").unwrap(); MIN_DECK];
+        r.press(CaravanInput::PlayDeck);
+        assert_eq!(r.caps(), 100, "the deal does not deduct the ante");
+        r.press(CaravanInput::Forfeit);
+        r.press(CaravanInput::Forfeit);
+        assert_eq!(r.caps(), 75);
+        assert_eq!(r.app.world_mut().resource_mut::<SimState>().world.item_count(FormId(42), CAPS).unwrap(), 25);
+        assert_eq!(r.s().record, Record { lost: 1, losses: 25, ..Default::default() });
+        let rt = r.app.world().resource::<ScriptState>().rt.as_ref().unwrap();
+        assert_eq!(rt.game.misc_stat(fnv_game::misc_stats::CARAVAN_GAMES_LOST), 1.0);
+    }
+
+    #[test]
+    fn an_npc_with_only_faces_and_no_opening_draw_does_not_stall() {
+        let mut r = Rig::new(true, 0, 100);
+        let s = r.s();
+        s.pvp = None;
+        s.opponent_deck = vec![Card::parse("Jh").unwrap(); MIN_DECK];
+        r.press(CaravanInput::PlayDeck);
+        r.s().think_until = 0.0;
+        r.s().game.as_mut().unwrap().sides[OPPONENT].deck.clear();
+        r.frame();
+        assert_eq!(r.s().game.as_ref().unwrap().winner, Some((PLAYER, End::Forfeit)));
+        assert!(r.s().settled);
+    }
+
+    #[test]
+    fn last_npc_card_settles_a_win_before_the_player_can_reply() {
+        let mut r = Rig::new(true, 0, 100);
+        let npc = r.s().opponent;
+        r.app.world_mut().resource_mut::<SimState>().world.add_item(npc, CAPS, 30).unwrap();
+        let s = r.s();
+        s.pvp = None;
+        s.bet.ante = 25;
+        s.opponent_deck = vec![Card::parse("5h").unwrap(); MIN_DECK];
+        r.press(CaravanInput::PlayDeck);
+        let s = r.s();
+        s.think_until = 0.0;
+        let g = s.game.as_mut().unwrap();
+        g.phase = Phase::War;
+        g.sides[OPPONENT].deck.clear();
+        g.sides[OPPONENT].hand.truncate(1);
+        r.frame();
+        assert_eq!(r.s().game.as_ref().unwrap().winner, Some((PLAYER, End::OutOfCards)));
+        assert_eq!(r.caps(), 125);
+        assert_eq!(r.app.world_mut().resource_mut::<SimState>().world.item_count(npc, CAPS).unwrap(), 5);
+        assert_eq!(r.s().record, Record { won: 1, winnings: 25, biggest_pot: 25, ..Default::default() });
+        let rt = r.app.world().resource::<ScriptState>().rt.as_ref().unwrap();
+        assert_eq!(rt.game.misc_stat(fnv_game::misc_stats::CARAVAN_GAMES_WON), 1.0);
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //! doubles, the Joker clears a suit (on an Ace) or a value (on 2 to 10). The words are
 //! NVForever's own (LEGAL.md).
 
-use fnv_game::caravan::{Caravan, Card, Dir, Game, Move, Phase, Rank, Suit, OPPONENT, PLAYER};
+use fnv_game::caravan::{Caravan, Card, Dir, Game, Move, Phase, Rank, Suit, MAX_BASES, OPPONENT, PLAYER};
 use fnv_util::words::{tr, trf};
 
 /// The tracks' names, as the table shows them.
@@ -111,6 +111,9 @@ pub fn effect(g: &Game, m: &Move) -> Option<String> {
 /// Why a number card can't go on one of the player's caravans, or `None` if it can.
 fn refusal(k: &Caravan, c: &Card) -> Option<String> {
     let n = c.rank.number()?;
+    if k.cards.len() >= MAX_BASES {
+        return Some(tr("all seven places are full").into());
+    }
     let last = k.cards.last()?;
     if n == last.base() {
         return Some(trf("its last card is a {card}", &[("card", &card_name(&last.card))]));
@@ -133,6 +136,9 @@ pub fn why_not(g: &Game, c: &Card) -> String {
     if c.rank.is_face() {
         if opening {
             return trf("Can't play the {card} yet: face cards wait until each of your caravans has its first card.", &[("card", &name)]);
+        }
+        if g.sides.iter().any(|side| side.caravans.iter().any(|k| !k.is_empty())) {
+            return trf("Can't play the {card}: every possible target already has three face cards.", &[("card", &name)]);
         }
         if c.rank == Rank::Queen {
             return tr("Can't play the Queen: it goes on a caravan's last card, and no caravan has one.").into();
