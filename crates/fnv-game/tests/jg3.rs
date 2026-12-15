@@ -428,6 +428,48 @@ fn casino_banned_condition(g: &Game<'_>) -> fnv_game::cond::Condition {
 }
 
 #[test]
+fn casino_scripts_follow_current_net_but_comps_do_not_repeat() {
+    use fnv_game::casino::{add_earnings, opening};
+    let f = fixture();
+    let mut g = game(&f);
+    let casino = FormId(CSNO_COMPS);
+    add_earnings(&mut g, casino, 250, 1000);
+    q(&mut g, "StopQuest TestWinningsQuest");
+    add_earnings(&mut g, casino, -1, 1000);
+    assert_eq!(n(&mut g, "GetCasinoWinningsLevel TestCompsCasino"), 0.0);
+    assert_eq!(n(&mut g, "GetCasinoWinningStage TestCompsCasino"), 0.0);
+    assert_eq!(g.player.casino_levels[&casino], 1);
+    add_earnings(&mut g, casino, 1, 1000);
+    assert_eq!(n(&mut g, "GetCasinoWinningStage TestCompsCasino"), 1.0);
+    assert!(!g.quest_state(FormId(QUST_COMPS)).running);
+    add_earnings(&mut g, casino, 750, 1000);
+    assert!(opening(&g, casino, 1, 1000).is_err());
+    q(&mut g, "SetCasinoWinnings TestCompsCasino 750");
+    assert_eq!(n(&mut g, "GetCasinoWinningsLevel TestCompsCasino"), 3.0);
+    assert!(opening(&g, casino, 1, 1000).is_ok());
+}
+
+#[test]
+fn casino_settlement_closes_only_for_new_rewards_and_enabled_bans() {
+    use fnv_game::casino::settle_round;
+    let f = fixture();
+    let mut g = game(&f);
+    let id = FormId(CSNO);
+    assert_eq!(settle_round(&mut g, id, 249, 1000), (249, None));
+    assert_eq!(settle_round(&mut g, id, 1, 1000), (250, Some(1)));
+    assert_eq!(settle_round(&mut g, id, -30, 1000), (220, None));
+    assert_eq!(settle_round(&mut g, id, 30, 1000), (250, None));
+    assert_eq!(settle_round(&mut g, id, 540, 1000), (790, Some(3)));
+    assert_eq!(settle_round(&mut g, id, 260, 1000), (1050, Some(4)));
+
+    let other = FormId(CSNO_COMPS);
+    g.tweaks.no_casino_bans = true;
+    assert_eq!(settle_round(&mut g, other, 750, 1000), (750, Some(3)));
+    assert_eq!(settle_round(&mut g, other, 250, 1000), (1000, None));
+    assert_eq!(g.player.casino_levels[&other], 4);
+}
+
+#[test]
 fn no_casino_bans_source_and_actual_dialogue_condition_follow_the_table_opening_policy() {
     use fnv_game::casino::{opening, Closed};
     let f = fixture();

@@ -7,7 +7,9 @@ nvf-play `blackjack.rs`; the table, the cards and the chips: nvforever `blackjac
 Sources: FalloutNV.esm (the CSNO records, the tables' scripts, SOUN and MESG records),
 `menus\black_jack_menu.xml`, the models in `meshes\terminals\nv_blackjack\`, the GECK wiki
 (owner's export) and the owner's screenshot of a Gomorrah table (2026-10-16, kept
-privately). Nothing here comes from the executable.
+privately). Rules below also use the static behavior comparison against fnv_decomp
+2b07cb3e. B = `src/fallout/interface/menus/blackjackmenu.cpp`; U =
+`blackjackmenu_ctx_variant.cpp` in that directory. These are source traces, not live tests.
 
 ## 1. Opening it
 
@@ -37,7 +39,7 @@ Laid out in `schemas/fnv/objects.json` [documented: xEdit wbDefinitionsFNV.pas]:
 | Field | Meaning | Gomorrah / The Tops / Ultra-Luxe [observed] |
 |---|---|---|
 | FULL | the casino's name | "Gommorah" (sic) / "The Tops" / "Ultra-Luxe" |
-| DATA 0, f32 | the share of the shoe dealt before it is shuffled | 0.20 / 0.35 / 0.40 |
+| DATA 0, f32 | reshuffle below this share remaining | 0.20 / 0.35 / 0.40 |
 | DATA 4, f32 | blackjack's payout ratio | 1.5 / 1.5 / 1.5 |
 | DATA 8, 7 × u32 | slot machine reel stops (not used here) | |
 | DATA 36, u32 | decks in the shoe | 3 / 4 / 3 |
@@ -48,8 +50,9 @@ Laid out in `schemas/fnv/objects.json` [documented: xEdit wbDefinitionsFNV.pas]:
 | MOD3 | the blackjack table's model | `NV_Blackjack-TableG.NIF` / `…-Table.NIF` / `…-TableU.NIF` |
 | ICO2 | the deck's back | `terminals\NV_PlayingCards\DeckG\cardG_Back.dds` (Gomorrah) |
 
-- The share is "the percentage of the decks to exhaust before shuffling", 1.0 being all
-  [documented: GECK wiki GetCasinoShufflePercent].
+- Despite the GECK wiki's description of GetCasinoShufflePercent as a percentage
+  exhausted, the game compares the number remaining with the fraction of all decks
+  (B:1219–1222 InitCasinoData, U:2551–2552 DoIdle).
 - The felt of the Gomorrah table reads "Dealer must hit soft 17" [observed: the owner's
   screenshot], the flag being unset there: the flag set means the dealer stands on a soft
   17, unset that the dealer hits it [observed].
@@ -61,48 +64,56 @@ Laid out in `schemas/fnv/objects.json` [documented: xEdit wbDefinitionsFNV.pas]:
 - **Cards**: 2 to 10 count their number, jacks, queens and kings 10, an ace 1 or 11,
   whichever is better; over 21 is a bust and loses at once [documented: the help message
   `HelpBlackjack` 0x00172094].
-- **The shoe**: the casino's number of decks, shuffled; before a deal, when the dealt
-  share has reached the casino's share, it is shuffled again [documented: §2; hypothesis:
-  checked between rounds only].
-- **Luck**: away from 5, a card that would bust the player's hand (high Luck) or the
-  dealer's (low Luck) may go back into the shoe for another ([casino-luck.md](casino-luck.md)
-  §6; the Luck loading screen gives Luck a small effect on gambling [observed:
-  `fnvtool esm decode --edid LuckLoadScreen09`, LSCR 0x0002B39D]).
+- **The shoe**: shuffle restores the count without reordering the cards. Reset below
+  the casino's fraction between rounds, or below five before drawing. Sample a random
+  index below the remaining count. An ordinary draw spends one count before swapping
+  the pick with the card at the resulting count. A Luck draw skips that first decrement.
+  Both paths then spend one count. If a Luck draw itself reset the shoe, use the last
+  valid slot rather than indexing past the end. The RNG remains NVForever's; this
+  reproduces draw rules, not the original random stream (B:81–84 Shuffle, 1291–1316
+  InitCasinoData, 3334–3409 DealCard).
+- **Luck** (B:3050 Create, 3334–3409 DealCard, 3667–3692, 3745, 3804–3807 DoClick;
+  U:2421–2424 DoIdle): above 5 favors player draws; below 5 favors the dealer.
+  Sample the distance from 5 in indices, with replacement. Only the second cards,
+  hits and doubles qualify; split replacements and both first cards are ordinary.
+  Stacks and co-op replay override draws, and the host deals at neutral Luck.
+  - For totals above 9, prefer the highest sum no greater than 21. Value a candidate
+    ace at 11 if it fits, otherwise 1; do not revalue an ace already held for scoring.
+  - At 9 or less, track distances below 21 and 11, both initialized to the hand
+    total. Prefer the 21 pick within three; otherwise take the 11 pick only if its
+    distance is smaller and below two. Only strict improvements replace a pick;
+    both start at the first sample.
 - **Betting**: the bet starts at the table's minimum and moves by the steps of §5 between
   the minimum and the smaller of the maximum and the chips carried. The bet is taken from
   the chips as the cards are dealt [hypothesis].
-- **The deal**: one card to the player, one face up to the dealer, a second to the player,
-  the dealer's second face down [hypothesis: the order of the models' sequences
-  `Hand1_01`, `Dealer_01`, `Hand1_02`, `Dealer_02`]. In the dealer model it is the first
-  card that lies face down: `Dealer_01` lays its card face down and `Dealer_02` lays its
-  card face up [observed: buckallobill, in game, FNV 1.4.0.525: frames of a round in NVForever
-  playing the model's sequences]. NVForever keeps the rules' order and draws the hole card's face
-  on the model's first card, which `Dealer_Reveal` turns over (nvforever
-  `blackjack_view.rs`, `dealer_face_slot`).
-- **A natural**: an ace and a ten-card in the first two. With the player's, the hole card
-  is turned at once: the dealer's natural too is a push, else the player is paid the bet
-  times the payout ratio (1.5: three to two, as the felt says [observed: "BLACKJACK PAYS 3
-  TO 2" on the screenshot]), rounded down [hypothesis]. The dealer does not look at the
-  hole card first: a dealer's natural shows when it is turned over, after the player has
-  played [hypothesis: the menu has no insurance; `Dealer_Reveal` comes after the player's
-  sequences].
+- **The deal**: the shoe generates dealer, player, dealer, player (B:565–592
+  DealHand). The dealer model's first slot is face down, the second face up
+  [observed: `Dealer_01`, `Dealer_02`]. The animation, stacked test aids and shared
+  seat logs retain player, dealer up, player, dealer hole order; the renderer maps
+  the hole to the first model slot (`blackjack_view.rs`, `dealer_face_slot`).
+- **A natural**: an ace and a ten-card in the first two. Either natural settles
+  immediately, before actions; both push. The player's profit is the integer part of
+  stake × casino ratio + 0.51, so a five-chip natural at 3:2 profits eight chips
+  (U:2045–2059, 2459–2491 DoIdle).
 - **The player's choices** [documented: the menu's six buttons, `BJM_Hit` …
   `BJM_Stay_Exit`, and their comments "P:" (play) / "D:" (deal)]:
-  - Hit: one more card. 21 stands by itself [hypothesis].
+  - Hit: one more card. Stop at 21 or seven cards (B:3667–3715 DoClick).
   - Stay: the hand stands.
   - Double Down: on a hand's first two cards [hypothesis], the bet doubled (the chips
     taken), one card, then the hand stands.
-  - Split: two cards of the same rank [hypothesis: ten-cards of different ranks do not
-    split] become two hands, each with the bet and a second card; once only (the models
-    have two hands, `NV_Blackjack-Hand1` and `-Hand2` [observed]). A natural after a split
-    counts as 21, not blackjack [hypothesis].
+  - Split: a same-rank pair becomes two hands, each with the bet and a replacement,
+    once only. DoClick checks the **first** replacement hand for both blackjack
+    results. If it makes 21, both pay immediately (second profit uses +0.5);
+    if only the second makes 21 it remains playable and has no bonus. This quirk
+    is inferred from source and not confirmed in live play (B:616–655 CanSplitHand,
+    3804–3824 DoClick; U:2199–2209, 2446–2488 DoIdle).
   - Switch Hands: after a split, play the other hand [hypothesis: by the name; NVForever
     lets it move to the other hand while that one has not stood].
-  - Surrender: on the first two cards of an unsplit hand, half the bet back (rounded up for
-    the player [hypothesis]) and the hand is over.
-- **The dealer** turns the hole card, then hits to 17; a soft 17 hits unless the casino's
-  flag says to stay (§2). Not when every hand of the player has bust or surrendered
-  [hypothesis].
+  - Surrender: on the first two cards of an unsplit hand, lose half the bet rounded
+    up (U:2468–2475 DoIdle).
+- **The dealer** hits to 17. At 17, a hit-soft-17 table hits on **any** ace,
+  including A, 6, 10. Stop after seven cards. No draws against only busts,
+  surrender or an immediate blackjack (U:2387–2428 DoIdle).
 - **Paying**: a hand over the dealer's (or with the dealer bust) wins its bet; equal is a
   push; lower loses.
 
@@ -130,12 +141,9 @@ quarter boundaries (`1/4`, `2/4`, `3/4`, `4/4` of `max_winnings`).
 the same `4 -> 3` clamp (`[observed]` on `GetCasinoWinningsLevel` + `[documented]`
 Stewie's Tweaks 9.45 changelog for `GetCasinoWinningStage`).
 
-[design] Engine design choice: the replacement is a read view. Stored levels,
-earnings, earned chips and rewards remain unchanged. Turning the option off exposes
-the saved stage again, and the existing table opening check continues to enforce its
-earnings and saved-level ban. Stages 0..3 retain their existing results. The option
-is applied by the existing settings consumer after restore; this change does not add
-preference persistence.
+[design] Stored net and the highest reward reached are distinct. Neither is erased by
+the No Casino Bans option. The script level follows current net, so losses may lower
+it without taking rewards away. No Casino Bans caps the visible level at three.
 
 [documented] `SetCasinoWinningsLevel casino level` sets a casino's winnings
 level, with an integer parameter in 0..4. Source:
@@ -154,7 +162,7 @@ under `bNoCasinoBans = 1`).
 [design] Engine design choice: source-name calls return `0`, treat an untouched casino
 as a no-op, and on a tracked casino update both saved standing and net earnings to
 `level * max_winnings / 4` (using the effective session max winnings). Subsequent rounds
-retain the existing monotonic advancement rule. Invalid casino forms, missing arguments,
+advance only the reward record monotonically. Invalid casino forms, missing arguments,
 nonfinite numbers and nonintegral/out-of-range levels fail with an engine error without
 changing casino state. Native invalid-input behavior and interaction with the original
 game's quest scripts remain unobserved. Source-name admission does not admit native
@@ -168,8 +176,9 @@ numeric encoding.
 - Levels 1 to 3 come at a quarter, a half and three quarters of the max winnings, and
   level 4 at max winnings [observed: 2026-11-22 live capture across Vikki & Vance
   (625/1250/1875/2500), Atomic Wrangler (5000), and The Tops (5000/10000)].
-- A round that takes the earnings to the max ends the game: the menu closes after the round
-  [hypothesis].
+- On first reaching a new reward tier, or a new enabled ban at tier four, the menu
+  stops accepting actions and closes after payout and collection. Returning to an
+  already awarded tier does not close the menu (U:2265–2281 DoIdle).
 
 ### The winnings quest (comps)
 
@@ -190,13 +199,9 @@ numeric encoding.
   `bFloorManagerIncoming` to 1, or starts the Atomic Wrangler's and Vikki & Vance's at all
   (neither is Start Game Enabled) [observed: every decompiled unit searched for
   StartQuest/StopQuest of the five, #7219].
-- So the game itself starts the casino's winnings quest: NVForever starts it whenever the
-  player's winnings level there is 1 or more and it is not running, after a round or a
-  script's SetCasinoWinnings, SetCasinoWinningsLevel or SetCasinoBan
-  (`fnv_game::casino::start_winnings_quest`) [hypothesis, #7219: the data needs it for the
-  second and later comps and for the two quests nothing starts; when the original starts it
-  is observer check 7219-comp-quest-restart]. Starting it while the level stays is
-  harmless: the script's flags give each comp once and the lines are Say Once.
+- The game starts the casino's winnings quest on leaving for a new reward
+  (U:1949–1955, 2265–2281 DoIdle). NVForever requests that start at settlement
+  (`fnv_game::casino::settle_round`), before the menu returns control to the world.
 
 ## 5. The menu (`menus\black_jack_menu.xml`)
 
@@ -218,7 +223,9 @@ numeric encoding.
   ect.."; the words are NVForever's (hypothesis)].
 - A choice that does not apply is not drawn [hypothesis: on the screenshot all six are
   drawn at a fresh hand of 2 and 4 — a split pair — so dimmed ones cannot be ruled out].
-- Bet steps: 1 under 10, 5 under 50, 25 above [design].
+- Increases add 1, 5, 10, 25, 100 or 500 at thresholds 10, 40, 100, 400 and
+  1500. Decreases go to the preceding multiple, using the smaller step at a
+  boundary (B:3762–3780, 3832–3849 DoClick).
 - The first time the menu opens the help message `HelpBlackjack` (0x00172094, "Message
   Box, Auto Display") comes up over it, as lockpicking's [observed: the flags; hypothesis:
   shown once per game].
@@ -261,11 +268,8 @@ numeric encoding.
 
 - The deal-phase button words, the status lines and the refusals (screenshots of a fresh
   table, a win, a loss, a push and a bust would settle them).
-- Whether the dealer peeks for a natural, whether split aces get one card, which choices are
-  hidden or dimmed.
-- What happens at the table the moment the max winnings threshold is reached (levels 1–3
-  at `1/4`, `2/4`, `3/4` of `max_winnings` and `4` at `max_winnings` are now observed in §4).
-- The bet steps of Increase/Decrease Bet.
+- Whether the second split hand behaves exactly as inferred in §3, and which
+  choices are hidden or dimmed.
 
 ## Wave 6D-9 Live Observation (2026-11-25)
 

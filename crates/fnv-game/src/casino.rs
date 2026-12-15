@@ -11,7 +11,7 @@ use fnv_sim::FormId;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CasinoDef {
     pub name: String,
-    /// The share of the shoe dealt before it is shuffled again (1.0: all of it).
+    /// Shuffle when the fraction of cards remaining drops below this value.
     pub shuffle_share: f32,
     pub payout: f32,
     pub decks: u32,
@@ -87,8 +87,7 @@ fn zstring(b: &[u8]) -> String {
 }
 
 /// The winnings level (0 to 4) of `earnings` at a casino whose max winnings are `max`: 4
-/// from the max on, else a quarter of the max per level (blackjack.md §4) [documented: 4
-/// at the max; hypothesis: the quarters].
+/// from the max on, else a quarter of the max per level (blackjack.md §4).
 pub fn winnings_level(earnings: i64, max: u32) -> i32 {
     if max == 0 || earnings <= 0 {
         return 0;
@@ -102,8 +101,18 @@ pub fn winnings_level(earnings: i64, max: u32) -> i32 {
 /// The shared script/dialogue view of saved standing. No Casino Bans exposes the
 /// last reward instead of the ban without erasing earned standing (blackjack.md §4).
 pub fn script_winnings_level(g: &Game<'_>, casino: FormId) -> i32 {
-    let level = g.player.casino_levels.get(&casino).copied().unwrap_or(0);
-    if g.tweaks.no_casino_bans && level == 4 { 3 } else { level }
+    // The saved high-water mark prevents repeat comps. The two script
+    // queries instead follow the current net, including subsequent losses.
+    let level = current_level(g, casino, max_winnings(g, casino, 0));
+    if g.tweaks.no_casino_bans { level.min(3) } else { level }
+}
+
+fn current_level(g: &Game<'_>, casino: FormId, max: u32) -> i32 {
+    match g.player.casino_earnings.get(&casino) {
+        Some(&net) => winnings_level(net, max),
+        // Older saves and runner fixtures may have only the level.
+        None => g.player.casino_levels.get(&casino).copied().unwrap_or(0),
+    }
 }
 
 /// Source-name `SetCasinoWinningsLevel` (blackjack.md §4): a no-op on an untouched
@@ -162,22 +171,34 @@ pub fn level_earnings(level: i32, max: u32) -> i64 {
     i64::from(level.clamp(0, 4)) * i64::from(max) / 4
 }
 
-/// Add a round's net to the player's earnings at a casino and set the winnings level the
-/// scripts read (GetCasinoWinningsLevel). The new earnings.
+/// Record net chips for a script setter or other non-menu caller.
 pub fn add_earnings(g: &mut Game, casino: FormId, net: i64, max: u32) -> i64 {
-    let e = g.player.casino_earnings.entry(casino).or_insert(0);
-    *e += net;
+    settle_round(g, casino, net, max).0
+}
+
+/// Return the new net and the highest newly earned comp (4 = ban). Only
+/// this transition closes a table, even if winnings fall and recover later.
+pub fn settle_round(g: &mut Game, casino: FormId, net: i64, max: u32) -> (i64, Option<i32>) {
+    let e = g.player.casino_earnings.entry(casino).or_default();
+    *e = e.saturating_add(net);
     let earnings = *e;
     let level = winnings_level(earnings, max);
-    // A level once reached stays (the comps and the ban are not taken back) [hypothesis].
-    let l = g.player.casino_levels.entry(casino).or_insert(0);
-    let crossed = *l < 4 && level == 4;
-    *l = (*l).max(level);
-    if crossed {
+    let high = g.player.casino_levels.entry(casino).or_default();
+    let before = *high;
+    if level <= before {
+        return (earnings, None);
+    }
+    *high = level;
+    if level == 4 {
         g.itr_queue_casino_ban(casino);
     }
+    // Keep raw standing even when the optional no-bans tweak hides level 4.
+    let shown = if g.tweaks.no_casino_bans { level.min(3) } else { level };
+    if shown <= before {
+        return (earnings, None);
+    }
     start_winnings_quest(g, casino);
-    earnings
+    (earnings, Some(shown))
 }
 
 /// The casino's chip: SetCasinoChip's for the session (`crate::nvse_jg3`), else the
@@ -212,9 +233,7 @@ pub fn opening(g: &Game, casino: FormId, chips: u32, max: u32) -> Result<(), Clo
     if !g.data.casinos.contains_key(&casino) {
         return Err(Closed::NoCasino);
     }
-    let earnings = g.player.casino_earnings.get(&casino).copied().unwrap_or(0);
-    // The player's tweak: no ban [design: docs/design/tweaks.md].
-    if !g.tweaks.no_casino_bans && (winnings_level(earnings, max) >= 4 || g.player.casino_levels.get(&casino).is_some_and(|&l| l >= 4)) {
+    if !g.tweaks.no_casino_bans && current_level(g, casino, max) >= 4 {
         return Err(Closed::Banned);
     }
     if chips == 0 {
@@ -233,54 +252,27 @@ pub fn closed_line(c: Closed, casino: &str) -> String {
     }
 }
 
-/// Luck at which the casino games play straight: no tilt either way (casino-luck.md §3)
-/// [design: the middle of the 1-10 range, so an average character sees the plain odds].
-pub const LUCK_NEUTRAL: f64 = 5.0;
-/// How much each point of Luck away from [`LUCK_NEUTRAL`] tilts a casino game: the chance
-/// that an outcome on the wrong side for the player's Luck is drawn once more
-/// (casino-luck.md §3). The data says only that Luck has a small effect on how gambling
-/// games turn out [observed: `fnvtool esm decode --edid LuckLoadScreen09`, FalloutNV.esm
-/// LSCR 0x0002B39D, its DESC]; how much is not in the data. 0 until the observer check
-/// docs/handoff/observer-checks/6600-luck-at-the-casino-games.md answers (the owner's
-/// ruling, 2026-12-11): Luck is read and logged, nothing is tilted.
-pub const LUCK_TILT_PER_POINT: f64 = 0.0;
-
-/// A step made up for the tests (not the game's): the mechanism's tests tilt with it.
-#[cfg(test)]
-pub(crate) const TEST_STEP: f64 = 0.02;
-
-/// The tilt for a Luck: positive helps the player (a losing outcome may be drawn again),
-/// negative helps the house (a winning one may be). Luck is held to 1-10 (S.P.E.C.I.A.L.'s
-/// range the game calculates with [documented: GECK wiki GetThresholdedActorValue]).
-pub fn luck_tilt(luck: f64) -> f64 {
-    luck_tilt_by(luck, LUCK_TILT_PER_POINT)
-}
-
-/// [`luck_tilt`] with `per_point` for the step instead of [`LUCK_TILT_PER_POINT`].
-pub fn luck_tilt_by(luck: f64, per_point: f64) -> f64 {
-    if !luck.is_finite() {
-        return 0.0;
+/// Integer current Luck at the table, including temporary modifiers.
+pub fn player_luck(g: &mut Game) -> i32 {
+    match crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::LUCK) {
+        Ok(v) if v.is_finite() => v.clamp(1.0, 10.0) as i32,
+        _ => 5,
     }
-    (luck.clamp(1.0, 10.0) - LUCK_NEUTRAL) * per_point
 }
 
-/// The player's Luck tilt now (the current value, buffs and drugs included [hypothesis]).
-/// Reads the player from `g.world`: the engine calls it with the play world swapped in.
-pub fn player_luck_tilt(g: &mut Game) -> f64 {
-    let luck = crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::LUCK).unwrap_or(LUCK_NEUTRAL);
-    luck_tilt(luck)
-}
-
-/// Whether an outcome is drawn once more for Luck: a loss (`good` false) with a positive
-/// tilt, or a win (`good` true) with a negative one, each with the tilt's chance. Rolls
-/// the generator only then, so at neutral Luck a game draws exactly as it did before.
-pub fn luck_redraws(tilt: f64, good: bool, rng: &mut rand_chacha::ChaCha8Rng) -> bool {
-    use rand_core::RngCore;
-    let chance = if good { -tilt } else { tilt };
-    if chance <= 0.0 {
-        return false;
-    }
-    (rng.next_u32() as f64 / (u32::MAX as f64 + 1.0)) < chance
+/// The chip buttons add a denomination going up, but round down to the
+/// preceding multiple going down. The caller applies the table and purse limits.
+pub fn step_bet(bet: u32, up: bool, blackjack: bool) -> u32 {
+    let base = if up { bet } else { bet.saturating_sub(1) };
+    let step = match base {
+        0..10 => 1,
+        10..40 => 5,
+        40..100 => 10,
+        _ if base < (if blackjack { 400 } else { 500 }) => 25,
+        1500.. if blackjack => 500,
+        _ => 100,
+    };
+    if up { bet.saturating_add(step) } else { base / step * step }
 }
 
 #[cfg(test)]
@@ -288,34 +280,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn luck_tilts_the_games_slightly_and_not_at_five() {
-        use rand_core::SeedableRng;
-        // Until the observer check answers, no Luck tilts the games.
-        for luck in [1.0, 5.0, 10.0] {
-            assert_eq!(luck_tilt(luck), 0.0, "{luck}");
+    fn bet_steps_change_at_the_chip_boundaries() {
+        for (a, b) in [(9, 10), (10, 15), (35, 40), (40, 50), (90, 100), (100, 125), (375, 400)] {
+            for bj in [false, true] {
+                assert_eq!(step_bet(a, true, bj), b);
+                assert_eq!(step_bet(b, false, bj), a);
+            }
         }
-        // The mechanism, with the tests' made-up step.
-        let tilt = |luck: f64| luck_tilt_by(luck, TEST_STEP);
-        assert_eq!(tilt(5.0), 0.0);
-        assert!((tilt(10.0) - 0.10).abs() < 1e-9);
-        assert!((tilt(1.0) + 0.08).abs() < 1e-9);
-        // Held to the 1-10 range; nonsense plays straight.
-        assert_eq!(tilt(25.0), tilt(10.0));
-        assert_eq!(tilt(-3.0), tilt(1.0));
-        assert_eq!(tilt(f64::NAN), 0.0);
-        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(9);
-        let before = rng.clone();
-        // No tilt, or a tilt on the outcome's own side: nothing drawn, the generator untouched.
-        assert!(!luck_redraws(0.0, false, &mut rng));
-        assert!(!luck_redraws(0.1, true, &mut rng));
-        assert!(!luck_redraws(-0.1, false, &mut rng));
-        assert_eq!(rng, before);
-        // A high Luck redraws about a tenth of the losses, a low one 8% of the wins.
-        let n = 100_000;
-        let high = (0..n).filter(|_| luck_redraws(tilt(10.0), false, &mut rng)).count() as f64 / n as f64;
-        let low = (0..n).filter(|_| luck_redraws(tilt(1.0), true, &mut rng)).count() as f64 / n as f64;
-        assert!((high - 0.10).abs() < 0.005, "{high}");
-        assert!((low - 0.08).abs() < 0.005, "{low}");
+        assert_eq!(step_bet(400, true, true), 500);
+        assert_eq!(step_bet(400, true, false), 425);
+        assert_eq!(step_bet(1500, true, true), 2000);
+        assert_eq!(step_bet(1500, true, false), 1600);
+        assert_eq!(step_bet(57, false, true), 50);
+        assert_eq!(step_bet(57, true, false), 67);
+        assert_eq!(step_bet(0, false, true), 0);
+        assert_eq!(step_bet(u32::MAX, true, true), u32::MAX);
     }
 
     #[test]

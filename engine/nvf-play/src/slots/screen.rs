@@ -181,7 +181,7 @@ fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, now: f32, view_w: f3
                 (tr("Decrease Bet"), h(KeyCode::KeyQ), SlotsInput::Decrease, betting && s.bet > s.limits.min_bet),
                 (tr("Payout List"), h(KeyCode::KeyF), SlotsInput::Payouts, betting),
                 (tr("Bet Max"), h(KeyCode::KeyS), SlotsInput::Max, betting && s.bet < top),
-                (tr("Exit"), h(KeyCode::KeyR), SlotsInput::Exit, (betting || matches!(s.phase, super::Phase::Paid { .. }))),
+                (tr("Exit"), h(KeyCode::KeyR), SlotsInput::Exit, betting || (matches!(s.phase, Phase::Paid { .. }) && !s.closing())),
             ];
             let column = Node { position_type: PositionType::Absolute, right: u(BUTTONS_RIGHT), top: u(BUTTONS_TOP), width: u(0.0), height: u(6.0 * BUTTON_H), ..default() };
             m.spawn(column).with_children(|b| {
@@ -219,7 +219,7 @@ fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, now: f32, view_w: f3
 fn reels(r: &mut ChildSpawnerCommands, c: &mut Ctx, s: &Session, now: f32, view_w: f32, light: f32) {
     let width = REELS as f32 * SYMBOL.x + (REELS - 1) as f32 * REEL_GAP;
     let left = (view_w - width) / 2.0;
-    let n = s.reel.len().max(1) as i64;
+    let n = rules::FACES as i64;
     let tint = Color::srgb(light, light, light);
     let ground = Color::srgb(GROUND.0 * light, GROUND.1 * light, GROUND.2 * light);
     c.text_in(r, FontKind::Menu, &s.casino_name, left, REELS_TOP - 60.0, false, amber(255.0 * light));
@@ -231,9 +231,13 @@ fn reels(r: &mut ChildSpawnerCommands, c: &mut Ctx, s: &Session, now: f32, view_
             let f = pos - p0;
             for k in -2i64..=2 {
                 let stop = (p0 as i64 + k).rem_euclid(n) as usize;
-                let symbol = s.reel.get(stop).copied().unwrap_or(0);
+                let texture = if stop % 2 == 0 {
+                    picture(s, (stop / 2 % rules::SYMBOLS) as u8)
+                } else {
+                    "terminals\\nv_slotmachine\\NV_SlotMachine-SymbolS.dds"
+                };
                 let top = SYMBOL.y - (k as f32 - f) * SYMBOL.y;
-                c.image(w, picture(s, symbol), at(0.0, top, SYMBOL.x, SYMBOL.y), tint);
+                c.image(w, texture, at(0.0, top, SYMBOL.x, SYMBOL.y), tint);
             }
             w.spawn((at(0.0, 0.0, SYMBOL.x, SYMBOL.y), BackgroundColor(OFF_LINE)));
             w.spawn((at(0.0, 2.0 * SYMBOL.y, SYMBOL.x, SYMBOL.y), BackgroundColor(OFF_LINE)));

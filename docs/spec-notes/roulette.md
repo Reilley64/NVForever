@@ -10,7 +10,9 @@ Sources: FalloutNV.esm (the CSNO records, the tables' scripts, the SOUN and MESG
 `menus\roulette_menu.xml`, the models in `meshes\terminals\nv_roulette\` and their
 textures, the GECK wiki (owner's export) and the owner's two screenshots of a table at The
 Tops (2026-10-16, a console copy of the game: betting, and the wheel turning; kept
-privately). Nothing here comes from the executable. Blackjack: blackjack.md.
+privately). The rules below also use the read-only fnv_decomp comparison at `2b07cb3e`.
+Line references are to `src/fallout/interface/menus/roulettemenu.cpp` unless otherwise
+noted. Blackjack: blackjack.md.
 
 ## 1. Opening it
 
@@ -25,10 +27,9 @@ privately). Nothing here comes from the executable. Blackjack: blackjack.md.
   roulette menu for a casino form [documented: GECK wiki ShowRouletteMenuParams; opcode:
   script-functions-catalogue.md]. Every table passes min 1, max 200, max winnings 0
   [observed: the five scripts]; 0 is the casino's own max winnings [hypothesis].
-- The menu opens only when the player carries the casino's chips and is not banned there
-  (`fnv_game::casino::opening`) [documented: GECK wiki ShowBlackJackMenuParams, the same
-  requirement]. Otherwise a corner message says why [hypothesis: the words are
-  NVForever's].
+- The player needs at least the minimum in the casino's chips and must not be banned
+  (`fnv_game::casino::opening` plus the table minimum; `RouletteMenu_Create`:1416–1444).
+  Otherwise a corner message says why [design: the words are NVForever's].
 - It is a menu: the world and the game clock stand still (`PlayState::Menu`), menu code
   1082 to scripts (`RouletteMenu` in `fnv_ui::value::MENU_CLASSES`) [documented: GECK wiki
   MenuMode].
@@ -55,14 +56,13 @@ As blackjack.md §2, and [observed: all five casinos]:
   22 5 17 32 20 7 11 30 26 9 28 0 2 14 [observed: the picture]: the American wheel's
   order. Red: 1 3 5 7 9 12 14 16 18 19 21 23 25 27 30 32 34 36 [observed: the strip and
   the felt].
-- **Each pocket as likely** [hypothesis], but for the player's Luck: away from 5 a losing
-  (or, at low Luck, a winning) spin may be spun once more ([casino-luck.md](casino-luck.md)
-  §4; the Luck loading screen gives Luck a small effect on gambling [observed:
-  `fnvtool esm decode --edid LuckLoadScreen09`, LSCR 0x0002B39D]).
+- **Draw**: choose the animation, then draw one pocket (0–37, with 37 meaning 00).
+  Luck is read as an integer on entry but never changes the draw or the pay table
+  (`RouletteMenu_Create`:1443, `SpinWheel`:128–148, `DoIdle_007bd2a0`:2663–2800).
 - **The bet points**: `nv_roulette-points.nif` has 144 nodes `A01`–`F24` in a grid
   (columns 2 apart along X from −24 to 22, rows 2.67 apart along Y from −2.67 to 10.67)
   and 15 nodes `S01`–`S15` around it [observed: the file's nodes]. Read against the
-  felt [hypothesis: each place's bet, from where it lies]:
+  felt and checked against `PrepareBetTiles`:1817–2118:
   - even columns (`02` … `24`, X −22 … 22) are the twelve columns of numbers, odd ones the
     lines between them, column `01` the line along the zeros;
   - rows `B`, `D`, `F` the three rows of numbers (1 4 7 … nearest the player, 3 6 9 …
@@ -78,23 +78,32 @@ As blackjack.md §2, and [observed: all five casinos]:
   The help message lists exactly these kinds: straight-up, split, street, six line,
   corner, basket (the three), top line; 1-18/19-36, red/black, even/odd, dozens, columns
   [documented].
-- **Payouts**: a winning bet gets its stake back and 36 / (numbers covered) − 1 times it:
-  35, 17, 11, 8, 5, 2 and 1 to 1; the top line 6 to 1 [hypothesis: the original's are not
-  in the plugins; these are a double-zero table's].
+- **Outside bets**: both zeros look green but 0 wins even, red and third column;
+  00 wins odd, black and first column. The game uses pocket numbers for parity and
+  columns, and alternating positions from the right of the strip for colour. Neither
+  zero wins a dozen or high/low (`DoIdle_007bd2a0`:2681–2775).
+- **Payouts**: return the stake plus the bet type's odds: straight-up 35:1, split
+  17:1, street or basket 11:1, corner 8:1, top line 6:1, six line 5:1, dozen or
+  column 2:1, other outside bets 1:1. Extra winning pockets do not lower the odds
+  (`PrepareBetTiles`:1825–2112, `DoIdle_007bd2a0`:2776–2783).
 
 ## 4. A round
 
-- **Betting**: the current bet starts at 5 (within the limits) and moves 1 under 10, 5
-  under 50, 25 from there, between the table's min and max [design, as blackjack's].
-  Place Bet adds it to the point under the marker; a spot holds at most the table's max,
-  and the bets on the table no more than the chips carried [hypothesis]. Remove Bet takes
-  the bet at the marker back.
-- **Finish Bet** spins: the chips on the table are taken from the inventory, the wheel
-  turns for 9.83 s (§6), then the bets covering the pocket are paid and the table clears.
-  The "Chips" row shows the chips carried less those on the table [hypothesis].
-- **Earnings and bans**: the net of each spin goes to the player's earnings at the casino
-  and the winnings level (blackjack.md §4, `fnv_game::casino`); at the max winnings the
-  player is banned and the menu closes after the result [hypothesis].
+- **Betting**: start each round at the minimum. Increase adds 1 below 10, 5 below
+  40, 10 below 100, 25 below 500 and 100 thereafter. Decrease rounds down to the
+  previous step (e.g. 48 → 40). The next bet cannot exceed the remaining chips or
+  the unused part of the table limit. Play up to ten distinct spots; remove a bet
+  before changing it. A full layout sets the next bet to zero; after removal use
+  Increase to resume (`RouletteMenu_Create`:1438–1444, `HandleRouletteInput`:381–514,
+  `roulettemenu_ctx_variant.cpp` `SetBet`:772–829, `DoIdle_007bd2a0`:2821–2832).
+- **Finish Bet** spins: NVForever reserves the stakes from inventory, then pays
+  winners after 9.83 s (§6). The chips row shows the pre-spin balance until settlement.
+  Vanilla tracks the balance locally and reconciles inventory on exit
+  (`DoIdle_007bd2a0`:2567–2595,2782–2786).
+- **Earnings and bans**: each spin's net goes to `fnv_game::casino::settle_round`.
+  After showing the result, close on a newly reached reward tier, a new ban or a
+  balance below the table minimum. Returning to a previously awarded tier does not
+  end play (`DoIdle_007bd2a0`:2834–2851,2933–2942).
 - **Leaving** (Exit) takes the bets on the table back; it is not offered while the wheel
   turns [observed: Exit dimmed on the screenshot of the turning wheel].
 
@@ -125,9 +134,9 @@ As blackjack.md §2, and [observed: all five casinos]:
   the mouse moves it to the point under the pointer, a left click places a bet there and
   a right click removes it, Esc and Tab leave [design].
 - Sounds [observed: SOUN records named for them; design: which event each is for]:
-  `GAMERouletteIncreaseBet` / `…DecreaseBet` as the bet changes (Decrease also when a bet
-  is taken back), `…ValidBet` as a bet goes down, `…InvalidBet` when refused, `…Spin` as
-  the wheel turns, `…Win` when a spin pays.
+  `GAMERouletteValidBet` as the bet changes, `…IncreaseBet` when placed, `…DecreaseBet`
+  when taken back, `…InvalidBet` when refused, `…Spin` as the wheel turns and `…Win`
+  on a positive net.
 
 ## 6. The table on the screen
 
@@ -140,7 +149,7 @@ As blackjack.md §2, and [observed: all five casinos]:
   and drops into a pocket, the camera flies from over the felt to the wheel (the second
   screenshot) [observed: the sequences]. The camera's path is an `NiLookAtInterpolator`
   (a position path, aimed at the target node), read for its position (`fnv_nif::anim`).
-  NVForever plays one of the three at random [hypothesis].
+  NVForever plays one of the three at random (`SpinWheel`:128–131).
 - In a given sequence the ball comes to rest at one place on the wheel, so the wheel is
   turned about its axis by the angle that brings the spun pocket under the ball
   [hypothesis]. The pocket angles: the strip's U runs once round the wheel's shape,
@@ -155,22 +164,22 @@ As blackjack.md §2, and [observed: all five casinos]:
   names]); the bets are stacks of `nv_roulette-chip.nif` [design: the height by the chips
   the amount takes in 100s, 25s, 10s, 5s and 1s].
 - Not built: the dealer at the table, the chips' colours by amount, the dealer's chip
-  rake (`meshes\animobjects\nv_roulette_dealerchips.nif`), the "Roulette Games Played"
-  statistic, the challenge `ChallengeRouletteSCRIPT` (its trigger is not read).
+  rake (`meshes\animobjects\nv_roulette_dealerchips.nif`), the challenge
+  `ChallengeRouletteSCRIPT` (its trigger is not read).
 
 ## 7. Tests
 
 - `fnv_game::roulette` and `fnv_game::casino` unit tests: the strip, every bet point, the
-  payouts, placing, limits and paying.
+  payouts including the two greens, placing, limits and paying. The play menu test
+  checks that a reward waits for the result and ignores input during that time.
 - Smoke `roulette` (tools/smoke/scenarios/): The Tops' table activated with 500
   chips, the help the first time, 25 on 17 and 10 on red, the ball made to stop in 17;
   screenshots of the help, the bets, the wheel turning and the result.
+- Smoke `roulette-zero-reward`: 50 on red, 100 on 0 and 50 on the third column.
+  A forced 0 nets 3,650 at The Tops and closes for the first reward without a ban.
 - Test aid `NVF_PLAY_TEST_ROULETTE` (nvf-play `roulette.rs`).
 
 ## 8. Open questions for the owner
 
 - The words of the status line and the refusals (screenshots of a win, a loss and a
   refused bet would settle them).
-- The payouts, the per-spot or per-table limit, and whether the chips are taken as bets go
-  down or as the wheel turns.
-- Where the winnings levels 1–3 lie (shared with blackjack).

@@ -1,0 +1,22 @@
+[[scenario]]
+name = "roulette-zero-reward"
+source = "docs/spec-notes/roulette.md §4: 40 steps to 50, occupied spots reject stacking, The Tops caps the whole layout at 200, and green 0 pays red, straight-up 0 and third column. The first reward closes the menu without a ban."
+areas = ["roulette"]
+paths = ["crates/fnv-game/src/roulette.rs", "crates/fnv-game/src/casino.rs", "engine/nvf-play/src/roulette.rs", "engine/nvf-play/src/roulette/**"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_ROULETTE = "12:chips:500,14:open,16:help,17:bet:40,17.2:up,17.4:at:S08,17.6:place,17.8:place,18:bet:100,18.2:at:S03,18.4:place,18.6:at:S15,18.8:place,19:at:S06,19.2:place,19.4:pocket:0,20:spin" }
+args = ["--cell", "GSHouseInterior02", "--play", "--no-voice"]
+run_seconds = 36
+order = [[
+  "roulette: open The Tops",
+  "roulette: 50 on S08 (Red): 50 there, 50 on the table",
+  "roulette: 50 on S08 refused: Occupied",
+  "roulette: 100 on S03 (Straight-Up 0): 100 there, 150 on the table",
+  "roulette: 50 on S15 (3rd Column): 50 there, 200 on the table",
+  "roulette: 0 on S06 refused: Limit",
+  "roulette: spin (Spin_",
+  "roulette: the ball stops in 0 Green: 3 of 3 bets win, 3850 chips back of 200, net 3650; earnings 3650 of 10000 (level 1)",
+  "roulette: closed (reward level 1 at The Tops)",
+]]
+expect = [
+  "roulette summary: 1 asked, 1 opened (0 refused); 3 bets placed, 2 refused; 1 spins, 3650 chips won, 0 lost; 0 bans",
+]

@@ -8,8 +8,10 @@ the casino games share (the casino record, earnings, levels, the ban):
 Sources: FalloutNV.esm (the CSNO records, the machines' scripts, the SOUN and MESG
 records), `menus\slot_machine_menu.xml`, the models in `meshes\terminals\nv_slotmachine\`
 and the textures in `textures\terminals\nv_slotmachine\`, the GECK wiki (owner's export).
-No screenshot of the original's slot menu was at hand. Nothing here comes from the
-executable. Blackjack: blackjack.md; roulette: roulette.md.
+Behavior references below are to `SlotMachineMenu` in
+`src/fallout/interface/menus/slotmachinemenu.cpp` (fnv_decomp 2b07cb3e).
+No screenshot of the original's slot menu was at hand. Blackjack: blackjack.md;
+roulette: roulette.md.
 
 ## 1. Opening it
 
@@ -53,55 +55,56 @@ observed: the five casinos]:
 
 ## 3. The reels and the payouts
 
-- **A reel**: `nv_slotmachine-reel01.nif` (and `02`, `03`) is a drum of 14 faces,
-  `Cylinder06:0` … `:13`, textured in turn Symbol1, SymbolS, Symbol2, SymbolS, … Symbol7,
-  SymbolS [observed: the file's shapes]. The engine fills the faces from the record: 14
-  stops, each symbol on as many as the record gives it [documented: §2]. In what order
-  the stops lie round the drum is not in the data; NVForever deals them out in turn
-  (1, 2, 3, 4, 5, 6, W, 1, 2 … while each has stops left) [hypothesis]. The three reels
-  are alike [hypothesis].
-- **A spin**: each reel stops at one of its 14 stops, each as likely [hypothesis: the
-  stops being the weights, as the record's name says]. With 2 of each, each symbol shows
-  on a reel 1 time in 7. Away from Luck 5 a line that pays nothing (high Luck) or one that
-  pays (low Luck) may be spun once more ([casino-luck.md](casino-luck.md) §5; the Luck
-  loading screen gives Luck a small effect on gambling [observed: `fnvtool esm decode
-  --edid LuckLoadScreen09`, LSCR 0x0002B39D]).
-- **The payline**: the middle row of the three reels [hypothesis: the payout screen
-  shows single rows].
-- **The payouts** [observed: the machine model's payout screen, `Payout_Screen` with the
-  shapes `Payout_Symbol1` … `Payout_Symbol6` and `Payout_SymbolS` and the numbers mapped
-  from `NV_SlotMachine-Minigame05.dds`, "= BET x" then the number, row by row]:
+- **Reel construction** (`SetupActiveReels`, lines 1946–2017): the 14 counts in
+  total produce 28 entries. In successive passes, each kind with stops remaining
+  contributes a pair of consecutive codes. The counter starts at zero each pass
+  and advances once for a skipped kind, twice for a pair. NVForever rejects totals
+  other than 14 before seating the player. The opening line is 0, 2, 4.
+- **Faces** (`SwapFrontfacingTextures`, 1833–1858): even codes 0 through 12
+  select the seven ICON pictures in order. Odd codes are separators (SymbolS),
+  not symbols; a triple of blanks loses. The display repeats these 14 faces twice
+  (§6). Both displays and settlement use the final face codes, not draw indices.
+- **Selection** (`SelectSpinResults`, 410–423; `DoClick`, 2276–2284): draw three
+  independent indices below twice the number of nonzero kinds **minus one**.
+  With the shipped records, only entries 0–12 can be drawn directly. This range
+  is the best reading of the reconstruction (the selector is marked GUESS and
+  its callers consume a result despite its void declaration).
+- **Luck** (`Create`, 875; `AdjustReels`, 2094–2232): a roll from 0 through 99
+  plus 10 × |integer Luck − 5| must exceed 100. Above 5, a miss without a pair
+  retries from scratch, including the gate. An even pair (including two cherries)
+  becomes a triple if the squared code gap is at most Luck. One cherry can align
+  the other faces within Luck, without changing the prize; the middle-cherry case
+  compares the left face to itself. Below 5, one or two cherries turn into blanks;
+  triples advance to a blank or wrap to three bells if the original code was ≥6.
+  Re-evaluate the resulting line. On the shipped draw table, 475 of 2,197 lines
+  pay before adjustment. The gate can spoil 471 wins or complete 90 of 198
+  non-paying pairs; 1,524 lines qualify for a high-Luck retry.
+- **Payline** (`InterpretSpin`, 101–123; `Update`, 1379–1437): count cherries
+  anywhere, not just from the left. A win adds the full multiple of the bet,
+  a loss subtracts one bet. The menu's payout list follows the actual awards,
+  not the cabinet artwork (which shows 80 and 160 for the last two fruit triples).
 
-  | Row | Symbols shown | = BET x |
-  |---|---|---|
-  | 1 | three bells | 10 |
-  | 2 | three BARs | 20 |
-  | 3 | three sevens | 30 |
-  | 4 | three lemons | 40 |
-  | 5 | three grapes | 80 |
-  | 6 | three oranges | 160 |
-  | 7 | one cherry, in the left place | 2 |
-  | 8 | two cherries, in the two left places | 5 |
-  | 9 | three cherries | 10 |
-
-  The rows' pictures are the shapes' textures (`Payout_Symbol5` uses Symbol6.dds, the
-  grapes; `Payout_Symbol6` Symbol7.dds, the orange; `Payout_SymbolS` Symbol5.dds, the
-  cherries) [observed]. Read as: three of a symbol on the line pay the bet times its
-  number; cherries pay by how many lie on the line from the left reel on (one in the
-  left place 2, the two left 5, all three 10) [hypothesis: from the rows' pictures]. "Pay"
-  is the chips handed back for the bet, which is taken as the reels spin: a win of
-  `= BET x 2` on a bet of 5 gives 10 chips, 5 more than staked [hypothesis].
-- With the shipped stops (each symbol 1 in 7 per reel) these pay back about 1.35 chips a
-  chip bet [design: arithmetic of the two hypotheses above]; the casinos' max winnings
-  end it (§4).
+  | Line | Net stakes |
+  |---|---:|
+  | three bells | +10 |
+  | three BARs | +20 |
+  | three sevens | +30 |
+  | three lemons | +40 |
+  | three grapes | +60 |
+  | three oranges | +100 |
+  | one cherry | +2 |
+  | two cherries | +5 |
+  | three cherries | +10 |
+  | anything else | −1 |
 
 ## 4. A spin
 
-- **Betting**: the bet starts at the call's minimum and moves by 1 under 10, 5 under 50,
-  25 from there (blackjack.md §5), between the minimum and the smaller of the maximum
-  and the chips carried [design, as roulette's]. Bet Max sets the bet to that largest
-  bet [hypothesis: it does not spin as well].
-- **Spin** takes the bet from the inventory and turns the reels as the reel models'
+- **Betting** (`DoClick`, 2286–2346): increase by 1/5/10/25/100 at boundaries
+  10/40/100/500, decrease to the preceding multiple, clamp to the machine and
+  chips carried. Bet Max sets the largest affordable bet without spinning.
+  When a loss makes the current bet unaffordable, reset to the minimum (1 at
+  the shipped machines; `Update`, 1482–1487).
+- **Spin** leaves the chips alone until settlement and turns the reels as the reel models'
   `Forward` clip does (`nv_slotmachine-reel01..03.nif`, 30 frames a second, 4.37 s, all
   three alike but for the stop): still for 0.5 s, then all three at one even speed
   (about 386 degrees a second), the left reel stopping after 2 whole turns at 2.367 s
@@ -121,10 +124,10 @@ observed: the five casinos]:
   loud from their first frame and would cover the right reel's clunk (loudest 4.255 to
   4.39 s) if they started on the stop [design]. The result sounds run 1.32 s (lose), 2.47 s (small), 2.74 s (medium) and
   5.57 s (jackpot) [observed].
-- **Earnings and bans**: the net of each spin goes to the player's earnings at the
-  casino and the winnings level (blackjack.md §4, `fnv_game::casino`); at the max
-  winnings the player is banned and the menu closes after the result [hypothesis, as
-  roulette's]. The menu closes too when no chips are left.
+- **Earnings and bans** (`Update`, 1304–1324): count the inventory change once
+  via `fnv_game::casino::settle_round`. A newly earned reward or ban closes the
+  menu after the whole celebration and camera return; ignore input until then.
+  Revisiting a previous level does not close it. No chips left also ends play.
 - The "Slots Games Played" statistic counts the spins [documented: the statistic's name,
   misc-stats.md; hypothesis: one a spin, as roulette's].
 - **Leaving** (Exit) is not offered while the reels turn [hypothesis, as roulette's].
@@ -144,7 +147,7 @@ observed: the five casinos]:
 - Dimmed: all six while the reels turn; Increase and Decrease at the limits; Spin with
   no chips [design].
 - The status text (`SMM_StatusText`, font 7, right-aligned at the buttons' x, 10 down)
-  [documented]: the result of a spin ("Three oranges: you win 800 chips." / "You lose 5
+  [documented]: the result of a spin ("Three oranges: you win 500 chips." / "You lose 5
   chips.") or a refusal [hypothesis: the words are NVForever's].
 - Payout List (F) shows the payout table of §3 in place of the reels, as the model's payout
   screen sets it out (the symbols, "= BET x" and the number); F again or Spin hides it
@@ -156,8 +159,9 @@ observed: the five casinos]:
 - Sounds [observed: SOUN records named for them; design: which event each is for]:
   `GAMESlotsActivate` 0x0014D3EB as the menu opens, `GAMESlotsPullLever` 0x001489D3 at a
   spin, `GAMESlotsIncreaseBet01`–`03` 0x001489D4–D6 (in turn) and `…DecreaseBet`
-  0x001489D7 as the bet changes, `GAMESlotsWinSmall` 0x001489D8 (pays up to 5 times the
-  bet), `…WinMed` 0x001489D9 (up to 30), `…WinJackpot` 0x001489DA (more), `GAMESlotsLose`
+  0x001489D7 as the bet changes, `GAMESlotsWinSmall` 0x001489D8 (one cherry),
+  `…WinMed` 0x001489D9 (two cherries), `…WinJackpot` 0x001489DA (all triples;
+  `Update`, 1280–1293), `GAMESlotsLose`
   0x001489FA when the line pays nothing.
 
 ## 6. On the screen
@@ -185,9 +189,9 @@ observed: the five casinos]:
     in each one's place, of the shape's own size (the machine's window), laid out as the
     reel model: the casino's 14 stops are the 14 symbol faces, each the symbol's picture
     (CSNO ICON, 256 × 128), a separator face between each two; each face wears a copy of
-    the reel model's material, the symbol faces with the stop's picture [design: the
-    model's own pictures are the vanilla stops in order, 1…7 twice; the record decides
-    them]. Without the reel model, NVForever's own proportions and a copy of the drum
+    the reel model's material, the symbol faces with their ICON pictures.
+    Separators can land on the payline like any picture. Without the reel model,
+    NVForever's own proportions and a copy of the drum
     shape's material without its maps. The payline is the stop facing the window (15° above
     -Y), marked by a thin red line and red arrows [design].
   - `Slot_Machine02.nif` (vWranglerSlot02) is one static shape of the same cabinet, its
@@ -230,7 +234,7 @@ observed: the five casinos]:
   conditions (functions 72, 163, 77) are not decoded; NVForever plays InsertCoin as a spin
   starts and Loose on a losing spin [design], on the upper body only, over the stool's
   own loop or the standing idle.
-- **A win** plays a cheer (`LooseCheeringBothArmsUp`) on the upper body for 0.8 s (2 x) to 3 s (160 x), on a
+- **A win** plays a cheer (`LooseCheeringBothArmsUp`) on the upper body for 0.8 s (2 x) to 3 s (100 x), on a
   log scale [design: up to 3 s, small wins short].
 - **Leaving**: after Exit the player's view comes back at once, with no fade through
   black [observed: the four FalloutNV.esm machine scripts call only
@@ -242,22 +246,20 @@ observed: the five casinos]:
 
 ## 7. Tests
 
-- `fnv_game::slots` unit tests: the record's stops dealt onto a reel, every payout row,
-  cherries from the left, steps and limits.
+- `fnv_game::slots` unit tests: reel construction, all 13³ base draws, Luck gate,
+  retries, adjustments, payout rows, cherry positions, steps and limits.
 - Smoke `slots` (tools/smoke/scenarios/): a slot machine at The Tops (0x0016546A in
-  `TOPSCasino`) activated with 200 chips: its script opens the menu (bets 1 to 75) with
-  the help the first time, a spin of 5 made to stop on three oranges pays 800, a spin
-  made to stop on a cherry in the left place pays 10, a losing spin; screenshots of the
-  help, the reels turning, a result and the payout list.
+  `TOPSCasino`) activated with 200 chips. Three oranges net 500, a middle cherry
+  with a blank nets 10, a loss costs 5, and another jackpot nets 2,500 and closes
+  the menu on the first reward tier. Screenshots cover help, spinning, a result
+  and the payout list.
 - Smoke `slots-seated`, `slots-standing`, and the holster variants: The Tops' machine on its stool, Gomorrah's standing.
 - Smoke `slots-3d` and `slots-3d-static`: the reels turning on The Tops' machine
   (its own reel nodes) and on the Atomic Wrangler's static machine, the camera's shots.
-- Test aid `NVF_PLAY_TEST_SLOTS` (nvf-play `slots.rs`).
+- Test aid `NVF_PLAY_TEST_SLOTS` (nvf-play `slots.rs`): `reels:0-7-2` forces
+  blank/cherry/BAR, bypassing both the random draw and Luck.
 
 ## 8. Open questions for the owner
 
-- The original's payout rules: whether the cherries count from the left reel or
-  anywhere, whether `= BET x N` includes the stake, the order of the stops round a reel.
 - The words of the buttons, the info rows and the status line (a screenshot of the
   slot menu, one of a win and one of the payout list would settle them).
-- Whether Bet Max also spins.

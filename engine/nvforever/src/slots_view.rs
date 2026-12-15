@@ -55,7 +55,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::math::Affine3A;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use fnv_game::slots::REELS;
+use fnv_game::slots::{FACES, REELS, STOPS, SYMBOLS};
 use fnv_sim::FormId;
 use nvf_assets::model::ModelCtx;
 use nvf_assets::nif_material::NifMaterial;
@@ -418,7 +418,7 @@ fn reel_face_material(
 /// Build a machine's drums and payline marks under `fit.parent`.
 fn build(commands: &mut Commands, fit: &Fit, spin: &MachineSpin, models: &mut ModelCtx, base_material: Option<Handle<NifMaterial>>, reel: Option<&ReelModel>) -> (Entity, [Entity; REELS]) {
     let holder = commands.spawn((Name::new("Slot machine drums"), Transform::IDENTITY, Visibility::Inherited, ChildOf(fit.parent))).id();
-    let n = spin.reel.len().max(1);
+    let n = STOPS;
     let step = std::f32::consts::TAU / n as f32;
     // The reel model's layout when its faces are a symbol and a separator per stop: faces
     // of equal height, each the whole picture [observed]. Otherwise NVForever's own: the
@@ -465,9 +465,10 @@ fn build(commands: &mut Commands, fit: &Fit, spin: &MachineSpin, models: &mut Mo
     };
     let drums = std::array::from_fn(|i| {
         let drum = commands.spawn((Name::new(format!("Slot reel {}", i + 1)), Transform::from_translation(fit.centres[i]), Visibility::Inherited, ChildOf(holder))).id();
-        for (k, &sym) in spin.reel.iter().enumerate() {
+        // Face 2*k is a picture, 2*k+1 its spacer; both can land on the line.
+        for k in 0..STOPS {
             let a = -(k as f32) * step;
-            if let Some(m) = pictures.get(sym as usize) {
+            if let Some(m) = pictures.get(k % SYMBOLS) {
                 commands.spawn((Mesh3d(symbol_mesh.clone()), MeshMaterial3d(m.clone()), Transform::from_rotation(Quat::from_rotation_x(a)), Visibility::Inherited, ChildOf(drum)));
             }
             commands.spawn((Mesh3d(sep_mesh.clone()), MeshMaterial3d(separator.clone()), Transform::from_rotation(Quat::from_rotation_x(a - step / 2.0)), Visibility::Inherited, ChildOf(drum)));
@@ -563,9 +564,9 @@ fn drums(
                         fit.how,
                         fit.radius,
                         fit.width,
-                        spin.reel.len(),
+                        STOPS,
                         if fit.arm.is_some() { "found" } else { "none" },
-                        if reel.is_some_and(|r| r.faces == 2 * spin.reel.len()) { "as the reel model" } else { "NVForever's own" }
+                        if reel.is_some_and(|r| r.faces == FACES) { "as the reel model" } else { "NVForever's own" }
                     );
                     BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let holder = if fit.how.starts_with("the cabinet") { fit.parent } else { holder };
@@ -578,10 +579,9 @@ fn drums(
             }
         }
         let Some(d) = views.drawn.get_mut(&m) else { continue };
-        let n = spin.reel.len();
         for (e, p) in d.drums.iter().zip(spin.positions(now)) {
             if let Ok(mut t) = transforms.get_mut(*e) {
-                t.rotation = drum_turn(p, n);
+                t.rotation = drum_turn(p, FACES);
             }
         }
         // A new spin pulls the arm.
@@ -784,7 +784,7 @@ mod tests {
 
     #[test]
     fn a_stop_comes_to_the_payline() {
-        let n = 14;
+        let n = FACES;
         let step = std::f32::consts::TAU / n as f32;
         for k in 0..n {
             // Face k sits at -k steps on the drum; turned by k stops it is on the line.

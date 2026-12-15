@@ -155,7 +155,7 @@ fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, view: Option<&Roulet
             let rows = [
                 (tr("Your bet:").to_string(), s.bet.to_string()),
                 (tr("On the table:").into(), s.table.total().to_string()),
-                (tr("Your chips:").into(), s.free_chips().to_string()),
+                (tr("Your chips:").into(), s.chips.to_string()),
                 (trf("Won at {casino}:", &[("casino", &s.casino_name)]), s.earnings.to_string()),
             ];
             let widths: Vec<(f32, f32)> = rows.iter().map(|(t, v)| (c.text_width(FontKind::Menu, t), c.text_width(FontKind::Menu, v))).collect();
@@ -188,8 +188,8 @@ fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, view: Option<&Roulet
                 (tr("Place Bet"), h(KeyCode::KeyW), RouletteInput::Place, betting && s.can_place()),
                 (tr("Remove Bet"), h(KeyCode::KeyF), RouletteInput::Remove, betting && any),
                 (tr("Finish Bet"), h(KeyCode::KeyS), RouletteInput::Spin, betting && any),
-                (tr("Decrease Bet"), h(KeyCode::KeyQ), RouletteInput::Decrease, betting && s.bet > s.table.min_bet),
-                (tr("Increase Bet"), h(KeyCode::KeyE), RouletteInput::Increase, betting && s.bet < s.table.max_bet),
+                (tr("Decrease Bet"), h(KeyCode::KeyQ), RouletteInput::Decrease, betting && s.table.step_bet(s.bet, false, s.chips) < s.bet),
+                (tr("Increase Bet"), h(KeyCode::KeyE), RouletteInput::Increase, betting && s.table.step_bet(s.bet, true, s.chips) > s.bet),
                 (tr("Exit"), h(KeyCode::KeyR), RouletteInput::Exit, betting),
             ];
             let column = Node { position_type: PositionType::Absolute, right: u(BUTTONS_RIGHT), top: u(BUTTONS_TOP), width: u(0.0), height: u(6.0 * BUTTON_H), ..default() };
@@ -203,8 +203,10 @@ fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, view: Option<&Roulet
                     let y = i as f32 * BUTTON_H;
                     let w = c.text_in(b, FontKind::Menu, label, 0.0, y + 9.0, true, color);
                     c.text_in(b, FontKind::Menu, &hint, HINT_GAP, y + 9.0, false, color);
+                    // Dimmed controls still block clicks from reaching the felt.
+                    let mut button = b.spawn((Button, at(-w - 10.0, y, w + 20.0 + HINT_GAP + 30.0, BUTTON_H)));
                     if on {
-                        b.spawn((Button, RouletteButton(cmd), at(-w - 10.0, y, w + 20.0 + HINT_GAP + 30.0, BUTTON_H)));
+                        button.insert(RouletteButton(cmd));
                     }
                 }
             });

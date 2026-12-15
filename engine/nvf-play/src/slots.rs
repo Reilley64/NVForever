@@ -2,11 +2,11 @@
 //! player, runs `ShowSlotMachineMenuParams <casino> 1 <max> 0`; when the player carries the
 //! casino's chips and is not banned there (`fnv_game::casino::opening`) the slot machine
 //! menu opens, else a line says why. Increase and Decrease Bet change the bet, Bet Max
-//! makes it the largest; Spin takes the bet and turns the three reels (laid out from the
+//! makes it the largest; Spin turns the three reels (laid out from the
 //! casino record's reel stops, `fnv_game::slots::reel`); when the last reel stops the
 //! payline is paid (`fnv_game::slots::multiple`), the net goes to the player's earnings at
-//! the casino and its winnings level (`fnv_game::casino::add_earnings`). At the casino's
-//! max winnings the player is banned: the menu closes after the spin. Payout List shows
+//! the casino and its winnings level (`fnv_game::casino::settle_round`). A new tier
+//! closes the menu after the win sequence. Payout List shows
 //! what each line pays.
 //!
 //! The first time the menu opens the help message `HelpSlots` comes up over it, as
@@ -30,7 +30,7 @@
 //! as if a machine's script asked (min 1, max 75), `open:<casino hex>:<machine hex>` as if
 //! that machine's did (the player sits or stands at it, `seat`), `seed:<n>` (before `open`), `bet:<n>`
 //! sets the bet, `up`, `down`, `max`, `reels:<a>-<b>-<c>` makes the next spin stop on those
-//! symbols (1 to 7, 7 the cherries W; slots.md §2), `spin`, `payout` shows or hides the
+//! symbols (1 to 7, 7 the cherries W, 0 a blank; slots.md §2), `spin`, `payout` shows or hides the
 //! payout list, `help` closes the help message, `exit` leaves. At exit, when the menu was
 //! asked for: "slots summary: …". `open:<casino hex>:<machine hex>` names the machine
 //! (the reference whose script would ask); left out, the slot machine nearest the player.
@@ -95,9 +95,6 @@ pub const REEL_BOUNCE_SECONDS: f32 = 2.0 / 30.0;
 pub const REEL_CLIP_END: f32 = 131.0 / 30.0;
 /// How long the result stays on the screen before the next spin can start [design].
 pub const RESULT_SECONDS: f32 = 2.0;
-/// The result stays up this long after a win's celebration ends, seconds [design: room
-/// for the camera to come back, the second part of the slots work].
-pub const CELEBRATION_MARGIN: f32 = 0.5;
 /// A win's camera (nvforever `slots_view.rs`): its eased zoom out to third person of the
 /// player and its way back in to the reels after the celebration, seconds [design].
 pub const WIN_CAMERA_OUT: f32 = 1.2;
@@ -147,10 +144,10 @@ pub struct SlotsSpin {
 pub enum SpinPhase {
     /// The menu opened at the machine.
     Opened,
-    /// The lever is pulled: the reels will stop at `to` (stops), showing `line` (symbols).
+    /// The lever is pulled: the reels will stop at `to` (stops), showing `line` (face codes).
     Started { to: [usize; REELS], line: [u8; REELS] },
-    /// The last reel stopped: the line paid `multiple` times the bet (`back` chips handed
-    /// back, 0 on a loss); a win is celebrated for `celebrate` seconds
+    /// The last reel stopped: the line paid `multiple` times the bet (`back` chips won,
+    /// 0 on a loss); a win is celebrated for `celebrate` seconds
     /// (`fnv_game::slots::celebration`).
     Result { multiple: u32, back: u32, celebrate: f32 },
     /// The menu closed.
@@ -192,7 +189,7 @@ pub enum Phase {
     /// The reels turn: since (aid seconds), where each started and the stop it comes to.
     Spinning { since: f32, from: [usize; REELS], to: [usize; REELS] },
     /// The line is paid; the result shows until `until` (aid seconds).
-    Paid { until: f32 },
+    Paid { until: f32, tier: Option<i32> },
 }
 
 pub struct Session {
@@ -211,8 +208,8 @@ pub struct Session {
     pub chip: FormId,
     /// The symbols' pictures (CSNO ICON), under `textures\`, symbol 1 to W.
     pub symbols: Vec<String>,
-    /// The reel's stops: the symbol (0 to 6) at each.
-    pub reel: Vec<u8>,
+    /// Casino draw table, independent of the physical positions on the drum.
+    pub reel: rules::Reel,
     pub max_winnings: u32,
     pub limits: Limits,
     pub bet: u32,
@@ -229,27 +226,26 @@ pub struct Session {
     pub payouts: bool,
     /// Banned by the last spin: the menu closes when its result has shown.
     pub banned: bool,
-    /// The test aid's line for the next spin (symbols 0 to 6).
+    /// The test aid's line for the next spin (face codes).
     forced: Option<[u8; REELS]>,
     increases: usize,
     rng: ChaCha8Rng,
-    /// The player's Luck tilt, read as the menu opens (`fnv_game::casino::luck_tilt`,
-    /// casino-luck.md §5).
-    luck_tilt: f64,
+    /// Integer Luck read when the menu opens.
+    luck: i32,
 }
 
 impl Session {
     /// Where each reel stands, in stops (a fraction while it turns), at `now`.
     pub fn positions(&self, now: f32) -> [f32; REELS] {
         match self.phase {
-            Phase::Spinning { since, from, to } => reel_positions(self.reel.len(), from, to, now - since),
+            Phase::Spinning { since, from, to } => reel_positions(rules::FACES, from, to, now - since),
             _ => self.stops.map(|s| s as f32),
         }
     }
 
-    /// The symbols on the line.
+    /// The face codes on the line (odd codes are blanks).
     pub fn line(&self) -> [u8; REELS] {
-        self.stops.map(|s| self.reel.get(s % self.reel.len().max(1)).copied().unwrap_or(0))
+        rules::line_at(self.stops)
     }
 
     pub fn betting(&self) -> bool {
@@ -273,9 +269,9 @@ impl Session {
         SlotsSpin { machine: self.machine, phase: SpinPhase::Started { to, line: self.line() } }
     }
 
-    /// The stops showing line `l` (symbols): the first stop of each symbol.
-    fn stops_of(&self, l: [u8; REELS]) -> [usize; REELS] {
-        std::array::from_fn(|i| rules::stop_of(&self.reel, l[i]).unwrap_or(0))
+    /// A reward or ban must finish the whole win sequence before leaving.
+    fn closing(&self) -> bool {
+        matches!(self.phase, Phase::Paid { tier: Some(_), .. })
     }
 }
 
@@ -289,7 +285,7 @@ pub enum SlotsInput {
     Payouts,
     /// Test aid: the bet.
     Bet(u32),
-    /// Test aid: the next spin's line (symbols 0 to 6).
+    /// Test aid: the next spin's line (face codes).
     Line([u8; REELS]),
     CloseHelp,
     Exit,
@@ -326,9 +322,13 @@ fn hex(s: &str) -> Option<u32> {
     u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
 }
 
-/// `a-b-c`, symbols 1 to 7, as 0 to 6.
+/// `a-b-c`: convert 1 to 7 to face codes; zero forces the blank after W.
 fn parse_line(s: &str) -> Option<[u8; REELS]> {
-    let v: Vec<u8> = s.split('-').map(|x| x.trim().parse::<u8>().ok().filter(|n| (1..=rules::SYMBOLS as u8).contains(n)).map(|n| n - 1)).collect::<Option<_>>()?;
+    let v: Vec<u8> = s.split('-').map(|x| match x.trim().parse::<u8>().ok()? {
+        0 => Some(13),
+        n if n <= rules::SYMBOLS as u8 => Some(2 * (n - 1)),
+        _ => None,
+    }).collect::<Option<_>>()?;
     v.try_into().ok()
 }
 
@@ -352,7 +352,7 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
                 }
                 "seed" => AidStep::Seed(num("n", arg)?),
                 "bet" => AidStep::Input(SlotsInput::Bet(num("n", arg)? as u32)),
-                "reels" => AidStep::Input(SlotsInput::Line(parse_line(arg).ok_or_else(|| format!("{what:?}: expected reels:<a>-<b>-<c>, symbols 1 to 7"))?)),
+                "reels" => AidStep::Input(SlotsInput::Line(parse_line(arg).ok_or_else(|| format!("{what:?}: expected reels:<a>-<b>-<c>, symbols 1 to 7 or 0 for blank"))?)),
                 "up" => AidStep::Input(SlotsInput::Increase),
                 "down" => AidStep::Input(SlotsInput::Decrease),
                 "max" => AidStep::Input(SlotsInput::Max),
@@ -556,6 +556,11 @@ fn open(
         return;
     }
     let Some(chip) = def_chip else { return };
+    let Some(reel) = rules::reel(&def.reel_stops) else {
+        stats.refused += 1;
+        warn!("slots: {} refused: reel stops must sum to {}", asked.casino, rules::STOPS);
+        return;
+    };
     // At the machine first: on its stool, or standing in front of it.
     // The placed machine: the reference whose script asked, else the nearest (test aid).
     let machine = machine_near(&sim, play.as_deref(), asked.machine);
@@ -610,7 +615,6 @@ fn open(
     place.spins.write(SlotsSpin { machine, phase: SpinPhase::Opened });
     stats.opened += 1;
     let limits = Limits::new(asked.min_bet, asked.max_bet);
-    let reel = rules::reel(&def.reel_stops);
     let earnings = rt.game.player.casino_earnings.get(&asked.casino).copied().unwrap_or(0);
     rt.game.open_menu(MENU_SLOTS);
     let help = rules::first_help(&mut rt.game).map(|(title, text)| Help::new(&rt.game, title, &text, &bindings));
@@ -621,18 +625,16 @@ fn open(
         limits.min_bet,
         limits.max_bet,
         def.reel_stops,
-        reel.len(),
+        rules::STOPS,
         def.symbols.len(),
         def.slot_model.as_deref().unwrap_or("(none)"),
         if help.is_some() { "; help message shown (first use)" } else { "" }
     );
     sounds.write(PlaySound { sound: sounds::ACTIVATE, at: None });
     info!("slots: the machine is {}", machine.map_or_else(|| "none found".to_string(), |m| format!("{:08X}{}", m.0, if asked.machine.is_some() { "" } else { " (the nearest)" })));
-    let mut rng = ChaCha8Rng::seed_from_u64(seed(&aid, asked.casino, now));
-    let n = reel.len().max(1);
-    let stops = std::array::from_fn(|_| (rand_core::RngCore::next_u32(&mut rng) as usize) % n);
-    let luck_tilt = crate::script::with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck_tilt(&mut rt.game));
-    info!("slots: Luck tilt {luck_tilt:+.2} (casino-luck.md)");
+    let rng = ChaCha8Rng::seed_from_u64(seed(&aid, asked.casino, now));
+    let luck = crate::script::with_world(rt, &mut sim, |rt| casino::player_luck(&mut rt.game));
+    info!("slots: Luck {luck}");
     screen.0 = Some(Session {
         casino: asked.casino,
         machine,
@@ -647,7 +649,7 @@ fn open(
         max_winnings: max,
         bet: limits.clamp(limits.min_bet, chips),
         limits,
-        stops,
+        stops: [0, 2, 4],
         phase: Phase::Betting,
         chips,
         earnings,
@@ -658,7 +660,7 @@ fn open(
         forced: None,
         increases: 0,
         rng,
-        luck_tilt,
+        luck,
     });
     next.set(PlayState::Menu);
 }
@@ -670,6 +672,14 @@ fn keys(
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
 ) {
     let Some(s) = screen.0.as_ref() else { return };
+    // Auto-close changes state after PreUpdate. Don't carry a menu press
+    // (especially a held Spin) into the first frame back in the world.
+    if s.closing() {
+        for key in [KeyCode::KeyW, KeyCode::Enter, KeyCode::KeyE, KeyCode::KeyQ, KeyCode::KeyF, KeyCode::KeyS, KeyCode::KeyR, KeyCode::Escape, KeyCode::Tab] {
+            raw.reset(key);
+        }
+        return;
+    }
     // The action view (`crate::pad::ActionButtons`), owned: the exit below clears the raw
     // presses it read.
     let keys = switching.as_ref().map_or_else(|| (*raw).clone(), |f| f.filter(&raw).into_owned());
@@ -715,7 +725,9 @@ fn buttons(
     mut out: MessageWriter<SlotsInput>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
 ) {
-    if screen.0.is_none() {
+    let Some(s) = screen.0.as_ref() else { return };
+    if s.closing() {
+        mouse.reset(MouseButton::Left);
         return;
     }
     for (i, b) in &pressed {
@@ -732,12 +744,12 @@ fn buttons(
     }
 }
 
-/// The win sound by what the line paid, times the bet (slots.md §5) [design].
+/// One cherry, two cherries and a triple have distinct sounds (slots.md §5).
 pub fn win_sound(multiple: u32) -> FormId {
     match multiple {
         0 => sounds::LOSE,
-        1..=5 => sounds::WIN_SMALL,
-        6..=30 => sounds::WIN_MED,
+        2 => sounds::WIN_SMALL,
+        5 => sounds::WIN_MED,
         _ => sounds::WIN_JACKPOT,
     }
 }
@@ -746,7 +758,6 @@ pub fn win_sound(multiple: u32) -> FormId {
 fn apply(
     mut input: MessageReader<SlotsInput>,
     mut screen: ResMut<SlotsScreen>,
-    mut sim: ResMut<SimState>,
     time: AidTime,
     mut stats: ResMut<SlotsStats>,
     mut next: ResMut<NextState<PlayState>>,
@@ -756,8 +767,12 @@ fn apply(
     let mut play = |sound| {
         sounds.write(PlaySound { sound, at: None });
     };
+    let mut leaving = false;
     for cmd in input.read() {
-        let Some(s) = screen.0.as_mut() else { return };
+        let Some(s) = screen.0.as_mut() else { continue };
+        if leaving || s.closing() {
+            continue;
+        }
         match cmd.clone() {
             SlotsInput::CloseHelp => {
                 if s.help.take().is_some() {
@@ -770,6 +785,7 @@ fn apply(
             // camera, the seat and the celebration go with the menu).
             SlotsInput::Exit => {
                 if matches!(s.phase, Phase::Betting | Phase::Paid { .. }) {
+                    leaving = true;
                     info!("slots: closed (the player left)");
                     next.set(PlayState::Playing);
                 }
@@ -792,6 +808,7 @@ fn apply(
                         s.increases += 1;
                     } else {
                         play(sounds::DECREASE);
+                        s.increases = 0;
                     }
                     s.bet = b;
                     info!("slots: bet {}", s.bet);
@@ -807,21 +824,12 @@ fn apply(
                     s.status = Some(tr("You do not have enough chips.").into());
                     continue;
                 }
-                if let Err(e) = sim.world.remove_item(FormId::PLAYER_REF, s.chip, bet as i32) {
-                    warn!("slots: the bet of {bet} chips not taken: {e:?}");
-                    continue;
-                }
-                s.chips = s.chips.saturating_sub(bet);
-                let forced = s.forced.take();
-                let to = match forced {
-                    // The test aid's line: the first stop showing each symbol.
-                    Some(l) => s.stops_of(l),
-                    None => rules::spin_with_luck(&mut s.rng, &s.reel, s.luck_tilt),
-                };
-                spin_out.write(s.begin(to, now));
+                s.increases = 0;
+                let line = s.forced.take().unwrap_or_else(|| s.reel.spin(&mut s.rng, s.luck));
+                spin_out.write(s.begin(line.map(usize::from), now));
                 stats.spins += 1;
-                let names = s.line().map(|x| rules::NAMES[x as usize]);
-                info!("slots: spin: bet {bet}, {} chips left; the reels will stop on {} {} {}", s.chips, names[0], names[1], names[2]);
+                let names = line.map(rules::name);
+                info!("slots: spin: bet {bet}, {} chips carried; the reels will stop on {} {} {}", s.chips, names[0], names[1], names[2]);
                 play(sounds::PULL);
             }
         }
@@ -829,7 +837,7 @@ fn apply(
 }
 
 /// The spin's end: the line paid, the earnings counted; the result shown, then the next
-/// spin (or, banned, the menu closes).
+/// spin (or, on a new tier, the menu closes).
 #[allow(clippy::too_many_arguments)]
 fn step(
     time: AidTime,
@@ -858,7 +866,7 @@ fn step(
         s.celebrating = None;
         info!("slots seat: celebration ended");
     }
-    if s.win_hold.is_some_and(|until| now >= until) {
+    if !s.closing() && s.win_hold.is_some_and(|until| now >= until) {
         s.win_hold = None;
         info!("slots: spins open again (the win's sequence is over)");
     }
@@ -866,31 +874,40 @@ fn step(
         Phase::Spinning { since, .. } if now - since >= REEL_CLIP_END => {
             let line = s.line();
             let multiple = rules::multiple(line);
-            let back = s.bet * multiple;
-            let net = back as i64 - s.bet as i64;
-            if back > 0 {
-                if let Err(e) = sim.world.add_item(FormId::PLAYER_REF, s.chip, back as i32) {
-                    warn!("slots: winnings of {back} chips not given: {e:?}");
+            // No stake was taken at the pull. A win adds the full multiple;
+            // only a miss removes chips. Count the actual change in inventory.
+            let before = carried(&sim, s.chip);
+            if multiple == 0 {
+                if let Err(e) = sim.world.remove_item(FormId::PLAYER_REF, s.chip, s.bet as i32) {
+                    warn!("slots: the bet of {} chips not taken: {e:?}", s.bet);
+                }
+            } else {
+                let prize = s.bet.saturating_mul(multiple).min(i32::MAX as u32 - before);
+                if let Err(e) = sim.world.add_item(FormId::PLAYER_REF, s.chip, prize as i32) {
+                    warn!("slots: winnings of {prize} chips not given: {e:?}");
                 }
                 stats.wins += 1;
             }
             sounds.write(PlaySound { sound: win_sound(multiple), at: None });
             s.chips = carried(&sim, s.chip);
+            let net = i64::from(s.chips) - i64::from(before);
+            let back = s.chips.saturating_sub(before);
             if net >= 0 {
                 stats.won += net as u64;
             } else {
                 stats.lost += (-net) as u64;
             }
+            let mut tier = None;
             if let Some(rt) = script.and_then(|x| x.into_inner().rt.as_mut()) {
-                s.earnings = casino::add_earnings(&mut rt.game, s.casino, net, s.max_winnings);
+                (s.earnings, tier) = casino::settle_round(&mut rt.game, s.casino, net, s.max_winnings);
                 rt.game.count_stat(fnv_game::misc_stats::SLOTS_GAMES_PLAYED, 1.0);
-                if casino::winnings_level(s.earnings, s.max_winnings) >= 4 {
-                    s.banned = true;
+                s.banned = tier == Some(4);
+                if s.banned {
                     stats.bans += 1;
                 }
             }
             info!("slots: the result sound {:08X} plays {:.3}s after the pull", win_sound(multiple).0, now - since);
-            let names = line.map(|x| rules::NAMES[x as usize]);
+            let names = line.map(rules::name);
             let won = match rules::win_name(line) {
                 Some(w) => format!("{w} pays {multiple} x {} = {back} chips", s.bet),
                 None => "nothing".to_string(),
@@ -922,19 +939,25 @@ fn step(
                 info!("slots: the next spin waits {:.1}s for the win's sequence", win_hold(party));
             }
             spin_out.write(SlotsSpin { machine: s.machine, phase: SpinPhase::Result { multiple, back, celebrate: party } });
-            // The bet and Exit come back after the result's own time; a win holds only the
-            // next spin ([`win_hold`]). Banned, the menu closes after the celebration.
-            let shown = if s.banned { RESULT_SECONDS.max(party + CELEBRATION_MARGIN) } else { RESULT_SECONDS };
-            s.phase = Phase::Paid { until: now + shown };
+            s.phase = Phase::Paid { until: now + RESULT_SECONDS, tier };
         }
-        Phase::Paid { until } if now >= until => {
-            if s.banned {
-                info!("slots: closed (banned at {})", s.casino_name);
+        Phase::Paid { until, tier } if now >= until => {
+            if let Some(level) = tier {
+                if s.held(now) {
+                    return;
+                }
+                if s.banned {
+                    info!("slots: closed (banned at {})", s.casino_name);
+                } else {
+                    info!("slots: closed (reward tier {level} at {})", s.casino_name);
+                }
                 next.set(PlayState::Playing);
                 return;
             }
             s.phase = Phase::Betting;
-            s.bet = s.limits.clamp(s.bet, s.chips);
+            if s.chips < s.bet {
+                s.bet = s.limits.min_bet;
+            }
             if s.chips == 0 {
                 info!("slots: closed (no chips left)");
                 next.set(PlayState::Playing);
@@ -1005,7 +1028,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<SlotsStats>) {
 }
 
 /// [design, #2403] Synthetic logical/ineffective states for detector regressions.
-#[cfg(feature = "report-test-support")]
+#[cfg(any(test, feature = "report-test-support"))]
 #[doc(hidden)]
 pub fn report_progress_fixture(step: usize) -> SlotsScreen {
     SlotsScreen(Some(Session {
@@ -1013,12 +1036,12 @@ pub fn report_progress_fixture(step: usize) -> SlotsScreen {
         casino_name: String::new(),
         chip: FormId(43),
         symbols: vec![],
-        reel: vec![0, 1],
+        reel: rules::reel(&[2; rules::SYMBOLS]).unwrap(),
         max_winnings: 1000,
         limits: Limits::new(1, 10),
         bet: if step >= 1 { 2 } else { 1 },
         stops: if step >= 2 { [1; REELS] } else { [0; REELS] },
-        phase: if step >= 3 { Phase::Paid { until: step as f32 } } else { Phase::Betting },
+        phase: if step >= 3 { Phase::Paid { until: step as f32, tier: None } } else { Phase::Betting },
         chips: 100,
         earnings: 0,
         status: None,
@@ -1028,7 +1051,7 @@ pub fn report_progress_fixture(step: usize) -> SlotsScreen {
         forced: None,
         increases: step,
         rng: ChaCha8Rng::seed_from_u64(step as u64),
-        luck_tilt: 0.0,
+        luck: 5,
         machine: None,
         stance: None,
         celebrating: None,
@@ -1047,12 +1070,13 @@ mod tests {
         assert_eq!(s[0], (1.0, AidStep::Chips(200, THE_TOPS)));
         assert_eq!(s[1], (2.0, AidStep::Open(THE_TOPS, None)));
         assert_eq!(s[2], (3.0, AidStep::Input(SlotsInput::Bet(5))));
-        assert_eq!(s[3], (4.0, AidStep::Input(SlotsInput::Line([5, 5, 5]))));
+        assert_eq!(s[3], (4.0, AidStep::Input(SlotsInput::Line([10, 10, 10]))));
         assert_eq!(s[5], (6.0, AidStep::Input(SlotsInput::Max)));
         assert_eq!(s[8], (9.0, AidStep::Open(0x0014_0521, None)));
         assert_eq!(parse_aid("1:open:144C3F:16546A").unwrap()[0], (1.0, AidStep::Open(THE_TOPS, Some(0x0016_546A))));
         assert!(parse_aid("1:open:144C3F:zz").is_err());
         assert_eq!(s[9], (10.0, AidStep::Chips(9, 0x0014_0521)));
+        assert_eq!(parse_line("0-7-1"), Some([13, 12, 0]));
         assert!(parse_aid("1:reels:8-1-1").is_err());
         assert!(parse_aid("1:reels:1-1").is_err());
         assert!(parse_aid("1:pull").is_err());
@@ -1114,17 +1138,37 @@ mod tests {
 
     #[test]
     fn a_win_holds_the_next_spin_through_its_sequence() {
-        // The zoom out, the celebration (3 s at 160 x, 0.8 s at 2 x) and the way back in.
+        // The zoom out, the celebration (3 s at 100 x, 0.8 s at 2 x) and the way back in.
         assert!((win_hold(3.0) - 5.6).abs() < 1e-5);
         assert!((win_hold(fnv_game::slots::celebration(2)) - 3.4).abs() < 1e-5);
         assert_eq!(win_hold(0.0), WIN_CAMERA_OUT + WIN_CAMERA_BACK);
     }
 
     #[test]
+    fn tier_results_stay_closed_to_input_through_the_camera_return() {
+        let mut s = report_progress_fixture(0).0.unwrap();
+        let line = parse_line("0-7-2").unwrap();
+        s.begin(line.map(usize::from), 0.0);
+        assert_eq!(s.line(), [13, 12, 2]);
+        assert_eq!(s.positions(REEL_CLIP_END).map(|p| p.round() as usize % rules::FACES), s.stops);
+        let party = rules::celebration(rules::multiple(s.line()));
+        s.win_hold = Some(win_hold(party));
+        for tier in 1..=4 {
+            s.phase = Phase::Paid { until: RESULT_SECONDS, tier: Some(tier) };
+            assert!(s.closing() && !s.betting());
+            assert!(s.held(RESULT_SECONDS));
+            assert!(!s.held(win_hold(party)));
+        }
+        s.phase = Phase::Paid { until: RESULT_SECONDS, tier: None };
+        assert!(!s.closing());
+    }
+
+    #[test]
     fn win_sounds_by_size() {
         assert_eq!(win_sound(0), sounds::LOSE);
         assert_eq!(win_sound(2), sounds::WIN_SMALL);
-        assert_eq!(win_sound(10), sounds::WIN_MED);
-        assert_eq!(win_sound(160), sounds::WIN_JACKPOT);
+        assert_eq!(win_sound(5), sounds::WIN_MED);
+        assert_eq!(win_sound(10), sounds::WIN_JACKPOT);
+        assert_eq!(win_sound(100), sounds::WIN_JACKPOT);
     }
 }
