@@ -961,6 +961,7 @@ pub fn update_lod(
     pace: Res<crate::stream_pace::StreamPace>,
     mut contents: ResMut<BlockContents>,
 ) {
+    let _interval_cost = nvf_play::entry_timing::time(5);
     if !lod.enabled {
         return;
     }

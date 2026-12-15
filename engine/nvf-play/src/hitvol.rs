@@ -448,6 +448,7 @@ fn sync_volumes(
     lead: Option<Res<CoopHitPoses>>,
     staged: Option<Res<crate::seamless::StagedActors>>,
 ) {
+    let _interval_cost = crate::entry_timing::time(2);
     // No way out of here when nothing is found: no bounds is what clears the volumes,
     // blocks, living actors and heights below.
     let (mut bounds, mut scan) = gather(parts.iter(), &sim);

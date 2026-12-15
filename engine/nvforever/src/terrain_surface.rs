@@ -1631,6 +1631,7 @@ pub fn update_cache(
     mut materials: ResMut<Assets<TerrainMaterial>>,
     mut captures: ResMut<Assets<SurfaceCaptureMaterial>>,
 ) {
+    let _interval_cost = nvf_play::entry_timing::time(9);
     // Also done before material conversion in the production schedule. Keep the guard
     // here so direct callers cannot accept a receipt without context validation.
     cache.ensure_context(&mut commands, &world, &streamer);

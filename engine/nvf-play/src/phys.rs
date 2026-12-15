@@ -3495,6 +3495,7 @@ fn stream(
     loading: Option<Res<crate::loading::Loading>>,
     mut phys: ResMut<PhysState>,
 ) {
+    let _interval_cost = crate::entry_timing::time(11);
     let t0 = Instant::now();
     let playing = phys.player.is_some();
     let feet = phys.player.as_ref().map_or(player.feet, |c| c.feet);

@@ -217,6 +217,7 @@ pub fn remember(mut streamer: ResMut<Streamer>, world: Res<WorldData>, sim: Opti
 /// Tell the scripts' game the cells kept, when they change (GetBufferedCells,
 /// GetCellBuffered; `fnv_game::nvse_jip12`): the exterior squares as their cells.
 pub fn tell_game(streamer: Res<Streamer>, script: Option<ResMut<nvf_play::script::ScriptState>>, mut told: Local<Vec<(u32, (i32, i32))>>, mut told_in: Local<Vec<u32>>) {
+    let _interval_cost = nvf_play::entry_timing::time(13);
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
     let (ext, int) = streamer.buffer.cells();
     let (mut ext, mut int): (Vec<_>, Vec<_>) = (ext.collect(), int.collect());

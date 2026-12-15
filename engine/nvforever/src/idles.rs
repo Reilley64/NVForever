@@ -1090,6 +1090,7 @@ pub fn drive(
     // One parameter for two: a system takes at most 16.
     (fallen, mut scratch): (Query<(), crate::furniture::Fallen>, Local<DriveScratch>),
 ) {
+    let _interval_cost = nvf_play::entry_timing::time(4);
     let dt = time.delta_secs().min(0.1);
     let st = &mut *st;
     let pi = &mut *player_idles;

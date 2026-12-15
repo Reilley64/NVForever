@@ -385,6 +385,26 @@ pub(crate) mod costs {
     pub static PARTS: AtomicU64 = AtomicU64::new(0);
     pub static STARTS: AtomicU64 = AtomicU64::new(0);
     pub static LIST: AtomicU64 = AtomicU64::new(0);
+    static PHASES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    #[derive(bevy::ecs::schedule::ScheduleLabel, Hash, PartialEq, Eq, Debug, Clone)]
+    struct Mark(usize);
+    pub struct Measure;
+    impl Plugin for Measure {
+        fn build(&self, app: &mut App) {
+            use bevy::app::MainScheduleOrder;
+            for i in 0..4 {
+                let mut order = app.world_mut().resource_mut::<MainScheduleOrder>();
+                match i {
+                    0 => order.insert_after(First, Mark(i)),
+                    1 => order.insert_before(Update, Mark(i)),
+                    2 => order.insert_after(Update, Mark(i)),
+                    _ => order.insert_after(PostUpdate, Mark(i)),
+                }
+                app.add_systems(Mark(i), move || { PHASES[i].store(stamp(), Ordering::Relaxed); });
+            }
+        }
+    }
+    static EXTRAS: std::sync::Mutex<Vec<[u64; 19]>> = std::sync::Mutex::new(Vec::new());
     static RECORDS: std::sync::Mutex<Vec<[u64; 18]>> = std::sync::Mutex::new(Vec::new());
     pub fn stamp() -> u64 {
         static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -408,10 +428,18 @@ pub(crate) mod costs {
             streamer.as_ref().map_or(0, |s| s.spawning.len() as u64),
             (delta.ms*1000.0) as u64, delta.written, delta.freed, delta.slab_bytes, delta.copied_bytes];
         let mut rows = RECORDS.lock().unwrap();
-        if rows.len()<12000 { rows.push(row); }
+        if rows.len()<12000 {
+            rows.push(row);
+            let p = PHASES.each_ref().map(|v| v.load(Ordering::Relaxed));
+            let mut extra = [0; 19];
+            extra[..5].copy_from_slice(&[row[0], p[1].saturating_sub(p[0]), p[2].saturating_sub(p[1]), p[3].saturating_sub(p[2]), now.saturating_sub(p[3])]);
+            extra[5..].copy_from_slice(&nvf_play::entry_timing::take());
+            EXTRAS.lock().unwrap().push(extra);
+        }
     }
     pub fn dump() {
         for r in RECORDS.lock().unwrap().iter() { info!("entry-cost: {r:?}"); }
+        for r in EXTRAS.lock().unwrap().iter() { info!("phase-cost: {r:?}"); }
     }
 }
 

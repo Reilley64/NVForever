@@ -1067,6 +1067,7 @@ pub fn stream(
     (sim, loading): (Option<Res<nvf_play::sim::SimState>>, Option<Res<nvf_play::loading::Loading>>),
     (children, refs): (Query<&Children>, Query<&nvf_play::RefVisual>),
 ) {
+    let _interval_cost = nvf_play::entry_timing::time(6);
     let st = &mut *state;
     let reach = if lod.enabled { graphics.distant_objects.reach() } else { 0 };
     if reach == 0 && st.idle() {

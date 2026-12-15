@@ -2960,6 +2960,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(readahead::ReadAhead::from_env())
     .add_systems(Update, readahead::read_ahead.run_if(world::world_not_held).after(world::stream).after(world::draw_waiting_actors))
     .add_systems(Last, readahead::report)
+    .add_plugins(stream_pace::costs::Measure)
     .init_resource::<stream_pace::StreamPace>()
     .add_systems(First, stream_pace::follow)
     .add_systems(Last, stream_pace::finish.before(frame_pace::cap_rate))

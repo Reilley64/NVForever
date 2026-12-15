@@ -416,6 +416,7 @@ pub fn update_terrain_lod(
     mut models: ModelCtx,
     mut terrain: TerrainMaterials,
 ) {
+    let _interval_cost = nvf_play::entry_timing::time(8);
     let (Some(world), Some(streamer)) = (world, streamer) else { return };
     let Some(mut lod) = terrain.cache.lod.take() else { return };
     // Loaded or being spawned; a retired cell (in `dying`) is in neither.

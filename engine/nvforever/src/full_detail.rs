@@ -586,6 +586,7 @@ pub fn stream(
     children: Query<&Children>,
     mut trees: crate::tree::TreeCtx,
 ) {
+    let _interval_cost = nvf_play::entry_timing::time(10);
     let ring = &mut *ring;
     let choice = graphics.full_detail;
     if choice.radius() == 0 && ring.radius == 0 && ring.cells.is_empty() && ring.spawning.is_empty() && ring.dying.is_empty() {

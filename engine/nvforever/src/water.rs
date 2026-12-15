@@ -901,6 +901,7 @@ pub fn distant_water(
     mut water: WaterCtx,
     pace: Res<crate::stream_pace::StreamPace>,
 ) {
+    let _interval_cost = nvf_play::entry_timing::time(7);
     let Ok(root) = root.single() else { return };
     let on = lod.enabled && streamer.interior.is_none();
     let want_key = (world.world, lod.choice(), on);

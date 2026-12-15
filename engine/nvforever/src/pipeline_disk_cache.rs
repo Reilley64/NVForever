@@ -683,6 +683,12 @@ fn composed_save_due(changed: bool, pending_new: u32, since_composed: Option<f64
 }
 
 fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>) {
+    static OMIT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let omit = std::env::var_os("NVF_ENTRY_NOSAVE").is_some();
+        info!("entry diagnostics: omit pipeline writes={omit}");
+        omit
+    });
+    if *OMIT { return; }
     let Some(gate) = gate else { return };
     let now = Instant::now();
     if gate.busy() > 0 {
