@@ -43,6 +43,10 @@
 //! [`MemoryBudget`] (`vram_use_mb`, `ram_share`) for the performance overlay's VRAM and
 //! RAM rows (`perf_overlay`, issue #1868), which do not read them again.
 //!
+//! Linux trial: `NVF_MEMORY_PSI=log` records memory stall shares at each check; `=1` also
+//! shortens the idle grace in steps when stalls coincide with low available RAM. The
+//! ordinary press check always wins. Other values skip PSI entirely.
+//!
 //! **The GPU allocator's blocks** (#2754: a 2 GB GeForce GT 1030 ran out of GPU memory at
 //! the default settings). wgpu takes GPU memory from the driver in blocks and hands parts
 //! of them out; by default a block is 128 to 256 MB ("favor performance"), or 8 to 64 MB
@@ -110,6 +114,9 @@
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
 use nvf_assets::KeepLimits;
+
+#[cfg(any(target_os = "linux", test))]
+mod psi;
 
 /// RAM at which the caches keep their full limits [design: the stress tour's process
 /// stays under about 5 GB (owner 2026-10-22: about 4.7 GB used); 16 GB leaves the rest of
@@ -323,6 +330,8 @@ pub struct MemoryBudget {
     /// The limits the budgets give, when not pressed.
     pub base: KeepLimits,
     pub pressed: bool,
+    #[cfg(target_os = "linux")]
+    psi: Option<psi::Watch>,
     /// The player was told the GPU memory is almost full (once a run).
     told: bool,
     /// The most of the GPU budget this process held at a check, MB.
@@ -783,6 +792,13 @@ fn read_budgets(mut commands: Commands, device: Option<Res<RenderDevice>>, adapt
         .map(|v| v.budget_mb);
     let ram_in_use = ram.map(|r| ram_share(r, aid_ram));
     *budget = MemoryBudget { vram_mb, vram_use_mb, vram_capacity_mb, ram_share: ram_in_use, aid_vram, aid_ram, base, pressed: false, told: false, vram_peak_mb: vram_use_mb.map_or(0, |u| u.0), ..default() };
+    #[cfg(target_os = "linux")]
+    if let Ok(mode) = std::env::var("NVF_MEMORY_PSI") {
+        budget.psi = psi::Watch::new(&mode);
+        if budget.psi.is_some() {
+            info!("memory budget: Linux memory PSI trial NVF_MEMORY_PSI={}", mode.trim());
+        }
+    }
     commands.insert_resource(base);
     commands.insert_resource(bound);
 }
@@ -853,12 +869,33 @@ fn watch_use(
         shares.push((ram_share(r, budget.aid_ram), RAM_PRESSURE));
     }
     let now_pressed = pressed(budget.pressed, &shares);
+    let gpu_text = || gpu.map_or("?".to_string(), |(b, used)| format!("{used} of {b} MB"));
+    let keep = if now_pressed { PRESSED } else { budget.base };
+    #[cfg(target_os = "linux")]
+    let keep = {
+        let used = budget.ram_share;
+        if let Some(watch) = &mut budget.psi {
+            let totals = psi::Totals::read();
+            let (system, group) = watch.sample(std::time::Instant::now(), totals, used);
+            let secs = if now_pressed { keep.secs } else { watch.keep_secs(keep.secs) };
+            let pct = |share: Option<f64>| share.map_or_else(|| "?".to_owned(), |s| format!("{:.2}%", s * 100.0));
+            info!(
+                "memory budget: Linux memory PSI some: system {}, cgroup {}; RAM used {}; GPU {}; keep unused {secs:.1} s",
+                pct(system), pct(group), pct(used), gpu_text()
+            );
+            KeepLimits { secs, ..keep }
+        } else {
+            keep
+        }
+    };
+    if *limits != keep {
+        *limits = keep;
+    }
     if now_pressed == budget.pressed {
         return;
     }
     budget.pressed = now_pressed;
-    *limits = if now_pressed { PRESSED } else { budget.base };
-    let gpu_text = gpu.map_or("?".to_string(), |(b, used)| format!("{used} of {b} MB"));
+    let gpu_text = gpu_text();
     let ram_text = ram.map_or("?".to_string(), |r| format!("{:.0} % in use", ram_share(r, budget.aid_ram) * 100.0));
     info!(
         "memory budget: {} (GPU: this process uses {gpu_text}; RAM: {ram_text}); caches keep unused {:.0} s, at most {} per cache",
