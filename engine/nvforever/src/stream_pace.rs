@@ -171,6 +171,12 @@ impl StreamPace {
         Self { mode, adaptive: Adaptive::default(), spent_secs: 0.0, scale: 1.0, share: FRAME_SHARE, allowance: None, held_back: AtomicBool::new(false), capped: 0, own: [0.0; WINDOW], raw: [0.0; WINDOW], next: 0, filled: 0, spent: AtomicU64::new(0), frames: 0, scaled: 0, scale_sum: 0.0, least: 1.0 }
     }
 
+    /// Spread the first burst of discretionary work. A queue that has
+    /// waited out its normal age boost must still get the full budget.
+    pub(crate) fn stagger(&self, queue: Queue, urgent: bool) -> bool {
+        self.mode == Mode::Adaptive && self.allowance.is_some() && !urgent && self.adaptive.ages[queue as usize] < AGE_SECS
+    }
+
     /// What is left of the frame's shared allowance (`None`: there is none).
     fn left(&self) -> Option<Duration> {
         self.allowance.map(|a| a.saturating_sub(Duration::from_nanos(self.spent.load(Ordering::Relaxed))))
@@ -423,6 +429,26 @@ mod tests {
         assert_eq!(pace.filled, 2);
         sample(&mut pace, 8, 0, 0);
         assert_eq!(pace.time(job), slice);
+    }
+
+    #[test]
+    fn stagger_only_fresh_nonurgent_gameplay_work() {
+        let mut pace = StreamPace::new(Mode::Adaptive);
+        assert!(!pace.stagger(Queue::Cells, false));
+        sample(&mut pace, 8, 0, 0);
+        assert!(pace.stagger(Queue::Cells, false));
+        assert!(!pace.stagger(Queue::Cells, true));
+        for _ in 0..32 {
+            pace.queued_time(Queue::Cells, Duration::from_millis(3), true, false);
+            sample(&mut pace, 8, 0, 9);
+        }
+        assert!(!pace.stagger(Queue::Cells, false));
+        assert!(pace.stagger(Queue::Actors, false));
+        pace.frame(0.02, true);
+        assert!(!pace.stagger(Queue::Actors, false));
+        let mut shared = StreamPace::new(Mode::Shared);
+        sample(&mut shared, 8, 0, 0);
+        assert!(!shared.stagger(Queue::Cells, false));
     }
 
     #[test]
