@@ -4,7 +4,9 @@
 //!
 //! A game is two [`Side`]s, the player's ([`PLAYER`]) and the opponent's ([`OPPONENT`]),
 //! each with a deck, a hand and three caravans, one per track. [`Game::apply`] carries out
-//! a [`Move`] and says what happened as [`Event`]s; [`choose`] is the opponent's choice.
+//! a [`Move`] and says what happened as [`Event`]s; [`vanilla_ai::choose`] plays the NPC.
+
+pub mod vanilla_ai;
 
 use crate::game::Game as Rules;
 use fnv_sim::FormId;
@@ -20,6 +22,8 @@ pub const MIN_DECK: usize = 30;
 /// Cards each side draws at the start [documented: HelpCaravanStartingCaravans].
 pub const HAND: usize = 8;
 pub const TRACKS: usize = 3;
+pub const MAX_BASES: usize = 7;
+pub const MAX_FACES: usize = 3;
 pub const PLAYER: usize = 0;
 pub const OPPONENT: usize = 1;
 /// A caravan is sold at these values [documented: HelpCaravanContractWar].
@@ -254,6 +258,19 @@ impl CaravanState {
     pub fn is_empty(&self) -> bool {
         *self == CaravanState::default()
     }
+
+    /// The table and results show lifetime totals, including older per-NPC saves.
+    pub fn totals(&self) -> Record {
+        let mut total = Record::default();
+        for r in self.records.values() {
+            total.won += r.won;
+            total.lost += r.lost;
+            total.winnings += r.winnings;
+            total.losses += r.losses;
+            total.biggest_pot = total.biggest_pot.max(r.biggest_pot);
+        }
+        total
+    }
 }
 
 fn is_zero(v: &u8) -> bool {
@@ -353,13 +370,14 @@ pub fn saved_deck(g: &Rules) -> Vec<FormId> {
     out
 }
 
-/// A random deck: between [`MIN_DECK`] cards and every card owned [design; caravan.md §4].
+/// Randomize chooses a count in [30, owned), or the whole pool if at most 30.
 pub fn randomize(owned: &[FormId], rng: &mut ChaCha8Rng) -> Vec<FormId> {
     let mut all = owned.to_vec();
-    shuffle(&mut all, rng);
-    let lo = MIN_DECK.min(all.len());
-    let n = lo + (rng.next_u32() as usize) % (all.len() - lo + 1);
-    all.truncate(n);
+    if all.len() > MIN_DECK {
+        let n = MIN_DECK + (rng.next_u32() as usize) % (all.len() - MIN_DECK);
+        shuffle(&mut all, rng);
+        all.truncate(n);
+    }
     all
 }
 
@@ -376,7 +394,7 @@ pub struct CaravanRequest {
     /// The calling reference: the opponent.
     pub opponent: FormId,
     pub deck: FormId,
-    /// 0–3; not used (the deck's face cards set the skill, §6).
+    /// ShowCaravanMenu's difficulty, passed directly to the NPC decision rules.
     pub difficulty: i32,
     /// The most of its currency the opponent bets.
     pub max_bet_share: f32,
@@ -389,20 +407,21 @@ pub struct Bet {
     pub bid: u32,
     /// The player's ante, what each side puts in.
     pub ante: u32,
-    /// The player's and the opponent's currency.
+    /// The player's purse and the most the opponent will put up in this game.
     pub funds: u32,
     pub opponent_funds: u32,
 }
 
 impl Bet {
-    pub fn new(funds: u32, opponent_funds: u32, share: f32) -> Bet {
-        let bid = (opponent_funds as f32 * share.clamp(0.0, 1.0)).floor() as u32;
-        Bet { bid, ante: 0, funds, opponent_funds }
+    pub fn new(funds: u32, opponent_funds: u32, share: f32, barter: f32) -> Bet {
+        let base = opponent_funds as f32 * share.clamp(0.0, 1.0);
+        // Apply Barter before rounding, not to the already truncated opening bid.
+        let limit = (base + base * (barter / 100.0)) as u32;
+        Bet { bid: base as u32, ante: 0, funds, opponent_funds: opponent_funds.min(limit) }
     }
 
-    /// The most the ante can be: the opponent raises to half again its bid [design].
     pub fn max(&self) -> u32 {
-        (self.bid + self.bid / 2).min(self.funds).min(self.opponent_funds)
+        self.funds.min(self.opponent_funds)
     }
 
     pub fn can_match(&self) -> bool {
@@ -426,14 +445,15 @@ impl Bet {
 
     pub fn raise(&mut self) -> bool {
         let before = self.ante;
-        self.ante = (self.ante + self.step()).min(self.max());
+        self.ante = self.ante.saturating_add(self.step()).min(self.max());
+        self.bid = self.bid.max(self.ante);
         self.ante != before
     }
 
     /// Accept is dimmed at an ante of 0 [observed], unless the opponent has nothing to
     /// bid [design].
     pub fn can_accept(&self) -> bool {
-        self.ante > 0 || self.max() == 0
+        self.ante > 0 || self.bid == 0
     }
 
     pub fn pot(&self) -> u32 {
@@ -514,6 +534,9 @@ impl Caravan {
     /// Whether a numbered card or ace can go on the end (caravan.md §5).
     pub fn accepts(&self, card: Card) -> bool {
         let Some(n) = card.rank.number() else { return false };
+        if self.cards.len() >= MAX_BASES {
+            return false;
+        }
         let Some(last) = self.cards.last() else { return true };
         if n == last.base() {
             return false;
@@ -612,11 +635,13 @@ pub enum Illegal {
     NotYourTurn,
     NoSuchCard,
     NoSuchTarget,
+    EmptyDeck,
+    FullStack,
     /// Numbered cards go on the mover's own caravans.
     NotYours,
     /// The opening allows numbered cards on empty caravans, and discards.
     Opening,
-    /// The caravan does not take that card (direction, suit, a repeated value).
+    /// The caravan does not take that number (full, direction, suit, a repeated value).
     Order,
     /// A Queen goes on a caravan's last card.
     QueenNotLast,
@@ -677,6 +702,7 @@ impl Game {
         }
         let me = &self.sides[by];
         match m {
+            Move::Discard { .. } if me.deck.is_empty() => Err(Illegal::EmptyDeck),
             Move::Discard { card } => me.hand.get(card).map(|_| ()).ok_or(Illegal::NoSuchCard),
             Move::DiscardTrack { track } => {
                 if self.phase == Phase::Opening {
@@ -695,8 +721,9 @@ impl Game {
                         return Err(Illegal::Opening);
                     }
                     let i = on.ok_or(Illegal::NoSuchTarget)?;
-                    if i >= target.cards.len() {
-                        return Err(Illegal::NoSuchTarget);
+                    let base = target.cards.get(i).ok_or(Illegal::NoSuchTarget)?;
+                    if base.faces.len() >= MAX_FACES {
+                        return Err(Illegal::FullStack);
                     }
                     if c.rank == Rank::Queen && i + 1 != target.cards.len() {
                         return Err(Illegal::QueenNotLast);
@@ -800,7 +827,12 @@ impl Game {
                 return Ok(ev);
             }
         }
-        self.pass_turn(by, &mut ev);
+        // Resolve sales first, then both hands and decks, before anyone gets another move.
+        if let Some(loser) = self.sides.iter().position(|s| s.cards_left() == 0) {
+            self.finish(Game::other(loser), End::OutOfCards, &mut ev);
+        } else if !(opening && matches!(m, Move::Discard { .. })) {
+            self.turn = Game::other(by);
+        }
         Ok(ev)
     }
 
@@ -817,17 +849,6 @@ impl Game {
         self.phase = Phase::Over;
         self.winner = Some((winner, end));
         ev.push(Event::Over { winner, end });
-    }
-
-    /// The other side moves, unless in the opening it has started its three caravans and
-    /// this side has not; a side with no cards left loses (owner ruling).
-    fn pass_turn(&mut self, by: usize, ev: &mut Vec<Event>) {
-        let next = Game::other(by);
-        self.turn = if self.phase == Phase::Opening && self.sides[next].started() && !self.sides[by].started() { by } else { next };
-        let t = self.turn;
-        if self.sides[t].hand.is_empty() {
-            self.finish(Game::other(t), End::OutOfCards, ev);
-        }
     }
 
     fn draw(&mut self, side: usize, ev: &mut Vec<Event>) {
@@ -886,8 +907,7 @@ impl Game {
     }
 }
 
-/// How well an opponent plays, from 0 to 1, by the share of face cards in its deck: 10 %
-/// or fewer → 0, 35 % or more → 1 [design; owner ruling 2026-10-19; caravan.md §6].
+/// Skill for the optional Better Caravan heuristics, not the vanilla NPC (§6).
 pub fn skill(deck: &[Card]) -> f32 {
     if deck.is_empty() {
         return 0.0;
@@ -1252,8 +1272,7 @@ pub fn choose(g: &Game, side: usize, skill: f32, rng: &mut ChaCha8Rng) -> Option
 /// [`BetterCaravanConfig::improved_ai`] [design: NVForever's own scoring heuristics, not
 /// Better Caravan's AI implementation; caravan.md §9].
 ///
-/// When both flags are off, delegates directly to [`choose`] so vanilla AI decisions and
-/// RNG draws remain bit-for-bit unchanged.
+/// With both flags off, use the plain heuristic [`choose`] (test aid / auto-player).
 pub fn choose_with_config(g: &Game, side: usize, skill: f32, cfg: &BetterCaravanConfig, rng: &mut ChaCha8Rng) -> Option<Move> {
     if !cfg.ai_fixes && !cfg.improved_ai {
         return choose(g, side, skill, rng);
@@ -1444,21 +1463,42 @@ mod tests {
     }
 
     #[test]
-    fn a_discard_in_the_opening_keeps_the_turn_with_the_side_behind() {
+    fn opening_discards_redraw_without_passing_or_starting_a_track() {
         let mut rng = ChaCha8Rng::seed_from_u64(2);
-        let deck: Vec<Card> = (2..=10).flat_map(|n| ["h", "s", "c", "d"].map(|s| c(&format!("{n}{s}")))).collect();
+        let deck = vec![c("2h"); MIN_DECK];
         let mut g = Game::new(deck.clone(), deck, &mut rng);
-        g.apply(OPPONENT, Move::Discard { card: 0 }).unwrap();
-        for i in 0..3 {
-            g.apply(PLAYER, Move::Play { card: 0, side: PLAYER, track: i, on: None }).unwrap();
-            if i < 2 {
-                g.apply(OPPONENT, Move::Play { card: 0, side: OPPONENT, track: i, on: None }).unwrap();
+        for by in [OPPONENT, PLAYER] {
+            for _ in 0..2 {
+                let before = g.sides[by].deck.len();
+                let events = g.apply(by, Move::Discard { card: 0 }).unwrap();
+                assert_eq!(events, [Event::Discarded { side: by, card: c("2h") }, Event::Drew { side: by, card: c("2h") }]);
+                assert_eq!(g.turn, by);
+                assert_eq!(g.sides[by].hand.len(), HAND);
+                assert_eq!(g.sides[by].deck.len(), before - 1);
             }
+            g.apply(by, Move::Play { card: 0, side: by, track: 0, on: None }).unwrap();
+            assert_eq!(g.turn, Game::other(by));
         }
-        assert_eq!(g.turn, OPPONENT, "the player has started all three; the opponent catches up");
-        g.apply(OPPONENT, Move::Play { card: 0, side: OPPONENT, track: 2, on: None }).unwrap();
-        assert_eq!(g.phase, Phase::War);
-        assert_eq!(g.turn, PLAYER);
+    }
+
+    #[test]
+    fn a_full_track_still_takes_faces_but_a_four_card_stack_takes_nothing() {
+        let mut g = war(&["8h", "Kh", "Qh", "Jo", "Jh"], [&["Ah", "2h", "3h", "4h", "5h", "6h", "7h"], &[], &[]], [&[], &[], &[]]);
+        let number = Move::Play { card: 0, side: PLAYER, track: 0, on: None };
+        assert!(!g.sides[PLAYER].caravans[0].accepts(c("8h")));
+        assert!(!g.moves_for(PLAYER).contains(&number));
+        let face = |card| Move::Play { card, side: PLAYER, track: 0, on: Some(6) };
+        g.sides[PLAYER].caravans[0].cards[6].faces = vec![c("Kd"), c("Kc")];
+        for i in 1..=4 {
+            assert!(g.legal(PLAYER, face(i)).is_ok());
+        }
+        g.sides[PLAYER].caravans[0].cards[6].faces.push(c("Ks"));
+        for i in 1..=4 {
+            assert_eq!(g.apply(PLAYER, face(i)), Err(Illegal::FullStack));
+            assert!(!g.moves_for(PLAYER).contains(&face(i)));
+            assert!(g.preview_move(PLAYER, face(i)).is_none());
+        }
+        assert_eq!(g.moves, 0);
     }
 
     #[test]
@@ -1508,9 +1548,25 @@ mod tests {
     #[test]
     fn the_game_ends_when_every_track_is_sold() {
         let mut g = war(&["2c"], [&["10h", "9h", "4h"], &["10s", "9s", "5s"], &["10c", "9c"]], [&["10d", "6d", "5d"], &["7h"], &["5d"]]);
+        g.sides[PLAYER].deck.clear(); // The last card sells the third track: sales take priority.
         let ev = g.apply(PLAYER, Move::Play { card: 0, side: PLAYER, track: 2, on: None }).unwrap();
         assert_eq!(g.winner, Some((PLAYER, End::Sold)));
         assert!(ev.contains(&Event::Over { winner: PLAYER, end: End::Sold }));
+    }
+
+    #[test]
+    fn no_redraw_with_an_empty_deck_and_no_reply_after_the_last_play() {
+        let mut g = war(&["9h"], [&[], &[], &[]], [&[], &[], &[]]);
+        g.sides[PLAYER].deck.clear();
+        for phase in [Phase::Opening, Phase::War] {
+            g.phase = phase;
+            assert_eq!(g.apply(PLAYER, Move::Discard { card: 0 }), Err(Illegal::EmptyDeck));
+            assert!(!g.moves_for(PLAYER).contains(&Move::Discard { card: 0 }));
+        }
+        let ev = g.apply(PLAYER, Move::Play { card: 0, side: PLAYER, track: 0, on: None }).unwrap();
+        assert_eq!(ev.last(), Some(&Event::Over { winner: OPPONENT, end: End::OutOfCards }));
+        assert_eq!(g.phase, Phase::Over);
+        assert!(g.moves_for(OPPONENT).is_empty());
     }
 
     #[test]
@@ -1532,20 +1588,31 @@ mod tests {
 
     #[test]
     fn the_bet_follows_the_bid_and_the_funds() {
-        let mut b = Bet::new(18, 216, 0.25);
+        let mut b = Bet::new(18, 216, 0.25, 50.0);
         assert_eq!(b.bid, 54);
         assert!(!b.can_accept());
         assert!(b.auto_match());
         assert_eq!(b.ante, 18, "the player's funds");
         assert!(!b.can_raise());
         assert_eq!(b.pot(), 36);
-        let mut b = Bet::new(500, 200, 0.5);
+        let mut b = Bet::new(500, 203, 0.5, 50.0);
         b.auto_match();
-        assert_eq!(b.ante, 100);
+        assert_eq!(b.ante, 101);
         while b.raise() {}
-        assert_eq!(b.ante, 150, "half again the bid");
-        let b = Bet::new(500, 0, 0.5);
-        assert!(b.can_accept(), "nothing to bid: play for nothing");
+        assert_eq!((b.ante, b.bid), (152, 152), "raise from the unrounded 101.5");
+        assert!(!b.can_match());
+        assert_eq!(Bet::new(500, 200, 0.5, 0.0).max(), 100);
+        assert_eq!(Bet::new(500, 200, 0.75, 100.0).max(), 200);
+        assert!(!Bet::new(0, 200, 0.5, 50.0).can_accept());
+        assert!(Bet::new(500, 0, 0.5, 50.0).can_accept(), "nothing to bid: play for nothing");
+    }
+
+    #[test]
+    fn lifetime_record_includes_every_opponent_but_only_the_largest_single_win() {
+        let mut state = CaravanState::default();
+        state.records.insert(FormId(1), Record { won: 2, lost: 1, winnings: 27, losses: 10, biggest_pot: 17 });
+        state.records.insert(FormId(2), Record { won: 1, lost: 2, winnings: 20, losses: 11, biggest_pot: 20 });
+        assert_eq!(state.totals(), Record { won: 3, lost: 3, winnings: 47, losses: 21, biggest_pot: 20 });
     }
 
     #[test]
@@ -1576,12 +1643,18 @@ mod tests {
     }
 
     #[test]
-    fn a_random_deck_has_at_least_thirty_cards() {
+    fn random_deck_size_excludes_the_upper_bound_unless_only_thirty_are_owned() {
         let owned: Vec<FormId> = (0..54).map(FormId).collect();
         let mut rng = ChaCha8Rng::seed_from_u64(3);
-        for _ in 0..20 {
-            let d = randomize(&owned, &mut rng);
-            assert!((MIN_DECK..=54).contains(&d.len()));
+        assert_eq!(randomize(&owned[..30], &mut rng), owned[..30]);
+        for _ in 0..40 {
+            assert_eq!(randomize(&owned[..31], &mut rng).len(), 30);
+            let mut d = randomize(&owned, &mut rng);
+            assert!((MIN_DECK..owned.len()).contains(&d.len()));
+            let n = d.len();
+            d.sort();
+            d.dedup();
+            assert_eq!(d.len(), n);
         }
     }
 
@@ -1604,7 +1677,7 @@ mod tests {
         assert_eq!(apply_deck_mod(&deck, &owned, ModCardMode::Replace, 0, &mut rng_a), deck);
         assert_eq!(rng_a.next_u32(), rng_b.next_u32());
 
-        // AI with both flags off matches vanilla `choose` and RNG stream bit-for-bit.
+        // Auto-player with both flags off matches the plain heuristic and RNG stream.
         let game = war(&["9h", "Kc", "Jd", "5s"], [&["10h", "8h"], &["6s"], &["4c"]], [&["10d", "9d", "5d"], &["8c", "7c"], &["9s"]]);
         for seed in 0..10 {
             let mut r1 = ChaCha8Rng::seed_from_u64(seed);
