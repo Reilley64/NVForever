@@ -2612,6 +2612,7 @@ mod sequence_pose_aid;
 
 #[path = "player_body/mirror_legs.rs"]
 mod mirror_legs;
+mod blackjack;
 
 pub struct PlayerBodyPlugin {
     /// `--first-person-body`.
@@ -2639,6 +2640,7 @@ fn toggle_iron_sights(input: nvf_play::bindings::ControlInput, mut body: ResMut<
 impl Plugin for PlayerBodyPlugin {
     fn build(&self, app: &mut App) {
         crate::idles::install_inspect_cancellation(app);
+        blackjack::install(app);
         // Furniture (`furniture.rs`) says what the body plays before it is posed.
         app.insert_resource(PlayerBody { first_person_body: self.first_person_body, weapon_sway: self.weapon_sway, head_bob: self.head_bob, weapon_lower: self.weapon_lower, true_iron_sights: self.true_iron_sights, third_motion: ThirdMotionSettings { on: self.third_motion, ..default() }, ..default() })
             .init_resource::<crate::furniture::BodyOverride>()

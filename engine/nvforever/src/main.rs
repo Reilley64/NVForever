@@ -219,6 +219,7 @@ mod pipeline_disk_cache;
 mod pipeline_prewarm;
 mod lockpick_view;
 mod roulette_view;
+mod blackjack_people;
 mod blackjack_view;
 mod body_weapons;
 mod body_watch;
@@ -3190,7 +3191,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // The table, wheel and chips of the roulette menu (roulette_view.rs).
         app.add_plugins(roulette_view::RouletteViewPlugin);
         // The blackjack table (blackjack_view.rs).
-        app.add_plugins(blackjack_view::BlackjackViewPlugin);
+        app.add_plugins((blackjack_view::BlackjackViewPlugin, blackjack_people::BlackjackPeoplePlugin));
         // The reels turning on the placed slot machine, its arm and spin camera (slots_view.rs).
         app.add_plugins(slots_view::SlotsViewPlugin);
         // Test aid NVF_PLAY_TEST_TERRAIN_PARALLAX_AB: the terrain parallax's readback (#3322).
