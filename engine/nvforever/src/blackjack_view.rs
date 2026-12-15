@@ -278,7 +278,8 @@ fn chair_fan(chair: Vec3, player: Vec3, dealer: Vec3) -> Option<(Vec3, Quat)> {
     }
     let dir = out.normalize();
     let start = (player - dealer).with_z(0.0).normalize_or(Vec3::NEG_X);
-    let spot = dealer + dir * (out.length() - 22.5).clamp(14.0, 22.0);
+    // At the two ends the rail curves in under the outside thumb.
+    let spot = dealer + dir * (out.length() - 22.5).clamp(14.0, 18.4);
     Some((spot.with_z(player.z), Quat::from_rotation_arc(start, dir)))
 }
 
