@@ -130,7 +130,8 @@ def prepare_native(target, identity, env):
 def compile_game(stage, work, scratch, out, identity):
     flags = ["-Cstrip=none"]
     if stage != "portable":
-        flags.append("-Ctarget-cpu=native")
+        # Dalek 5.1.0's AVX-512 backend imports a table absent without precomputed-tables.
+        flags.extend(["-Ctarget-cpu=native", '--cfg=curve25519_dalek_backend="simd"'])
     env = os.environ.copy()
     for key in list(env):
         if key.startswith(("CARGO_PROFILE_RELEASE_", "NVF_")) or key in (
