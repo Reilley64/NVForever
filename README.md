@@ -30,10 +30,11 @@ The fork implements the menu features from [Wombat's UI Improvements](https://ww
 without requiring the mod. Attribute and skill descriptions show the stats they change.
 The level-up list shows how much each skill gained, including the multiplier for tagged skills.
 
-In **Stats > Perks**, click **Perk Browser**, press P or click the right stick.
-You can preview perks without spending a point. Press B or Esc to return to your perks.
-In the browser or the level-up picker, right-click a perk, press T or click the
-right stick to tag it with an asterisk. Repeat to remove the tag.
+In **Stats > Perks**, press X on a controller or P on a keyboard to switch between
+your perks and the perk browser. You can preview perks without spending a point.
+Tilt the right stick up or down to scroll a perk description. In the browser or
+level-up picker, click the right stick, right-click a perk or press T to tag it
+with an asterisk. Repeat to remove the tag.
 
 A bar beside a perk in the picker means it just became available. Perks whose level
 you just reached but whose stats you lack appear brighter than other locked perks.

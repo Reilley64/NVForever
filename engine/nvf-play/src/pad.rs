@@ -1108,6 +1108,32 @@ impl StickButtons {
     }
 }
 
+/// Perk descriptions move in 20-unit steps on the Pip-Boy and whole lines
+/// at level-up. Keep fractional travel between frames, not between stick pushes.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct PerkScroll<'w, 's> {
+    pads: ActionPads<'w, 's>,
+    bindings: Option<Res<'w, crate::bindings::Bindings>>,
+    time: Option<Res<'w, Time<Real>>>,
+    travel: Local<'s, f32>,
+}
+
+impl PerkScroll<'_, '_> {
+    pub fn steps(&mut self, active: bool, pitch: f32) -> i32 {
+        let controller = self.bindings.as_ref().is_some_and(|b| b.device == crate::bindings::InputDevice::Controller);
+        let y = if active && controller { stick(&self.pads, false).y } else { 0.0 };
+        if y == 0.0 || y * *self.travel > 0.0 {
+            *self.travel = 0.0;
+        }
+        // Real time keeps the pane moving while the game clock is paused.
+        let dt = self.time.as_ref().map_or(0.0, |t| t.delta_secs().min(0.1));
+        *self.travel -= y * 350.0 * dt / pitch;
+        let steps = self.travel.trunc() as i32;
+        *self.travel -= steps as f32;
+        steps
+    }
+}
+
 /// The furthest-pushed stick of the connected controllers (`left` or right), dead zone
 /// taken off.
 pub fn stick(pads: &crate::pad::ActionPads, left: bool) -> Vec2 {
@@ -1193,7 +1219,7 @@ pub struct MenuAt {
 pub const HELP_PAGE: usize = 100;
 /// The STATS page's status tab on its RAD view (`crate::pipboy::stats::StatsView`).
 pub const STATS_RAD: usize = 10;
-/// The Perks tab's browser uses the same stick press to tag, not open.
+/// The Perks tab's browser also lets the player tag a perk with RS.
 pub const STATS_PERK_BROWSER: usize = 11;
 /// The caravan screen's pages: its stages (`crate::caravan::Stage`).
 pub const CARAVAN_BET: usize = 0;
@@ -1348,8 +1374,8 @@ pub fn menu_buttons(at: MenuAt) -> &'static [(GamepadButton, KeyCode)] {
         // The status tab's RAD view: RadAway A, Rad-X X.
         menus::STATS if at.tab == STATS_RAD => &[(South, KeyA), (West, KeyX), (LeftTrigger2, F3), (RightTrigger2, F2)],
         menus::STATS if at.tab == 0 => &[(South, KeyS), (North, KeyE), (West, KeyX), (LeftTrigger2, F3), (RightTrigger2, F2)],
-        menus::STATS if at.tab == 3 => &[(RightThumb, KeyP), (LeftTrigger2, F3), (RightTrigger2, F2)],
-        menus::STATS if at.tab == STATS_PERK_BROWSER => &[(RightThumb, KeyT), (LeftTrigger2, F3), (RightTrigger2, F2)],
+        menus::STATS if at.tab == 3 => &[(West, KeyP), (LeftTrigger2, F3), (RightTrigger2, F2)],
+        menus::STATS if at.tab == STATS_PERK_BROWSER => &[(West, KeyP), (RightThumb, KeyT), (LeftTrigger2, F3), (RightTrigger2, F2)],
         menus::STATS if at.tab == 4 => &[(West, KeyR), (LeftTrigger2, F3), (RightTrigger2, F2)],
         menus::STATS => &[(LeftTrigger2, F3), (RightTrigger2, F2)],
         // map_menu.xml: the Challenges toggle Y (R on the Notes tab); each page's X button
@@ -2046,9 +2072,12 @@ mod tests {
         assert!(menu_buttons(at(crate::script::MENU_CONTAINER, 0)).contains(&(West, KeyCode::KeyR)));
         assert!(menu_buttons(at(menus::BARTER, 0)).contains(&(West, KeyCode::KeyA)));
         for tab in [0, STATS_RAD, 1, 2, 4] {
-            assert_ne!(menu_key_at(RightThumb, at(menus::STATS, tab)), Some(KeyCode::KeyP));
+            assert_ne!(menu_key_at(West, at(menus::STATS, tab)), Some(KeyCode::KeyP));
         }
-        assert_eq!(menu_key_at(RightThumb, at(menus::STATS, 3)), Some(KeyCode::KeyP));
+        for tab in [3, STATS_PERK_BROWSER] {
+            assert_eq!(menu_key_at(West, at(menus::STATS, tab)), Some(KeyCode::KeyP));
+        }
+        assert_eq!(menu_key_at(RightThumb, at(menus::STATS, 3)), None);
         assert_eq!(menu_key_at(RightThumb, at(menus::STATS, STATS_PERK_BROWSER)), Some(KeyCode::KeyT));
         assert_eq!(menu_key_at(GamepadButton::RightThumb, at_menu(menus::LEVEL_UP)), Some(KeyCode::KeyT));
         assert!(menu_buttons(at(menus::STATS, 4)).contains(&(West, KeyCode::KeyR)));
