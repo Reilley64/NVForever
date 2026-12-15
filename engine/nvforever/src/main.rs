@@ -3743,6 +3743,14 @@ impl Plugin for SingleThreadedSchedulesPlugin {
                     // only system pinned to the main thread in the render sub-app's schedules.
                     use bevy::ecs::schedule::ScheduleLabel;
                     let keep_default = cfg!(any(target_os = "macos", target_os = "ios")).then(|| bevy::render::Render.intern());
+                    if let Ok(size) = std::env::var("NVF_ENTRY_SLAB_MIB") {
+                        let mib = size.parse::<u64>().unwrap();
+                        assert!(matches!(mib, 4 | 8 | 16 | 32));
+                        let mut settings = render.world_mut().resource_mut::<bevy::render::mesh::allocator::MeshAllocatorSettings>();
+                        settings.slab_allocator_settings.min_slab_size = mib << 20;
+                        settings.slab_allocator_settings.max_slab_size = mib << 20;
+                        info!("entry slab: {mib} MiB");
+                    }
                     set_all_schedules_single_threaded(render.world_mut(), keep_default);
                 }
             }
