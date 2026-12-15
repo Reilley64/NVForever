@@ -200,7 +200,7 @@ fn seated(a: &mut Animator, stage: &TableStage, scale: f32, elapsed: f32, look: 
     for ((bones, side), offset) in [(left, -1.0), (right, 1.0)].into_iter().zip(action) {
         // The heel of the hand crosses the raised rail. Its height scales
         // with the table; the space needed for the palm scales with the rig.
-        let wrist = (Vec3::new(side * 9.1, -6.4, 1.22) + offset) * units + Vec3::Z * 3.6;
+        let wrist = (Vec3::new(side * 9.1, -6.4, 1.22) + offset) * units + Vec3::Z * 3.8;
         reach(a, bones, middle + wrist - seat, side)?;
     }
     let game = |p| Vec3::from_array(nvf_play::space::to_game(p));
@@ -229,7 +229,9 @@ fn reach(a: &mut Animator, [upper, fore, hand]: [usize; 3], target: Vec3, side: 
     // Rest the wrist on the lip and angle the fingers down toward the felt.
     let along = Vec3::new(-0.48 * side, 1.0, -0.31).normalize();
     let across = along.cross(Vec3::NEG_Z).normalize();
-    let flat = Quat::from_mat3(&Mat3::from_cols(along, across.cross(along), across));
+    // Roll each hand onto its little-finger edge. A flat palm points the
+    // tip of the open thumb into the lip even when the wrist clears it.
+    let flat = Quat::from_axis_angle(along, side * 0.28) * Quat::from_mat3(&Mat3::from_cols(along, across.cross(along), across));
     a.locals[upper].rotation = (parent.inverse() * arm).normalize();
     a.locals[fore].rotation = (arm.inverse() * forearm).normalize();
     a.locals[hand].rotation = (forearm.inverse() * flat).normalize();
@@ -280,9 +282,12 @@ mod tests {
             let skin = at.y - 3.2;
             let rim = stage.player.y + (1.36 - 0.159) * stage.scale;
             assert!(skin >= rim, "palm penetrates the rail by {}", rim - skin);
-            let want = stage.player + (stage.right * (side * 9.1) - stage.forward * 6.4) * stage.scale + Vec3::Y * (3.6 + 1.22 * stage.scale);
+            let want = stage.player + (stage.right * (side * 9.1) - stage.forward * 6.4) * stage.scale + Vec3::Y * (3.8 + 1.22 * stage.scale);
             assert!(at.abs_diff_eq(want, 1e-3), "{at:?} vs {want:?}");
-            assert!((turn * Vec3::Y).z < -0.95);
+            assert!((turn * Vec3::Y).z < -0.9);
+            // A spread thumb can extend five units below the hand bone.
+            let thumb = at + turn * Vec3::new(8.0, 5.0, side * 5.0);
+            assert!(thumb.y > stage.player.y + 0.7, "thumb caught on the inner trim");
             assert!((turn * Vec3::X).z < -0.2, "fingers should slope toward the felt");
         }
         let tap = gesture(0.29, Some((0.0, BlackjackInput::Play(Action::Hit))), None);
@@ -290,7 +295,7 @@ mod tests {
         assert_eq!(root.scale, Vec3::ONE);
         let wrist = root.transform_point(a.model_space(6).translation.into());
         let at = nvf_play::space::to_bevy(wrist.to_array());
-        let want = stage.player + (stage.right * 7.3 - stage.forward * 4.7) * stage.scale + Vec3::Y * (3.6 + 1.22 * stage.scale);
+        let want = stage.player + (stage.right * 7.3 - stage.forward * 4.7) * stage.scale + Vec3::Y * (3.8 + 1.22 * stage.scale);
         assert!(at.abs_diff_eq(want, 1e-3), "the tap must reach across the rail: {at:?} vs {want:?}");
     }
 
