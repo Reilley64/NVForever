@@ -322,7 +322,7 @@ fn blocking(role: Role, t: f32, m: &Motion) -> Pose {
                 facing: Vec3::NEG_Y,
                 gaze: Vec3::new(0.65 * m.player_side * (1.0 - watching) + (t * 0.68).sin() * 0.08 + 0.24 * m.deal, -1.0, -0.13 - 0.55 * watching - 0.2 * m.reaction),
                 palms: [give.lerp(collect, m.sweep), flip.lerp(Vec3::new(-2.0, 0.5, 2.4), m.sweep)],
-                roll: 1.3 * m.flip,
+                roll: 0.8 * m.flip,
             }
         }
         Role::Patron { side, inner } => {
@@ -376,9 +376,23 @@ impl Person {
         layer.phase = (t * clip.frequency / clip.length().max(0.01)).fract();
         self.idle.sample(scratch);
         for &(i, local) in scratch.iter() {
-            // The KF curls the fingers around prop cards or a stool. Open them
-            // for the felt, preserving the skeleton's natural resting spread.
-            self.pose[i] = if self.skeleton.names[i].as_deref().is_some_and(|n| n.contains(" Finger") || n.contains(" Thumb")) {
+            let name = self.skeleton.names[i].as_deref().unwrap_or_default();
+            // Drop the prop grip, but keep a relaxed thumb and a little
+            // curl in the dealer's fingers instead of a rigid spread.
+            self.pose[i] = if name.contains(" Finger") || name.contains(" Thumb") {
+                let mut finger = self.skeleton.locals[i];
+                if self.role == Role::Dealer {
+                    let side = if name.contains(" R ") { 1.0 } else { -1.0 };
+                    if name.ends_with(" Thumb1") {
+                        finger.rotation = Quat::from_rotation_y(side * 0.21) * finger.rotation;
+                    } else if name.ends_with(" Finger4") {
+                        finger.rotation = Quat::from_rotation_y(-side * 0.08) * finger.rotation;
+                    } else if name.contains(" Finger") && name.ends_with("1") && !name.ends_with(" Finger1") {
+                        finger.rotate_local_z(0.12);
+                    }
+                }
+                finger
+            } else if self.role == Role::Dealer && name.ends_with(" ForeTwist") {
                 self.skeleton.locals[i]
             } else {
                 local
@@ -425,18 +439,43 @@ impl Person {
             return None;
         }
         let outward = forward.cross(Vec3::Z) * side;
-        let along = (forward - outward * 0.34).normalize();
+        let mut along = (forward - outward * 0.34).normalize();
         let knuckles = self.pose[a].translation.lerp(self.pose[b].translation, 0.5);
-        let wrist = palm - along * (knuckles.length() * hand.scale.x * 0.6);
+        let reach = knuckles.length() * hand.scale.x * 0.6;
         let pole = if self.role == Role::Dealer {
             outward * 0.38 - forward * 0.8 - Vec3::Z
         } else {
             outward - forward * 0.55 - Vec3::Z * 0.28
         };
-        let (elbow, end) = crate::armwrestle_free_arm::solve(s, e, w, wrist, pole);
+        let solve = |direction: Vec3| crate::armwrestle_free_arm::solve(s, e, w, palm - direction * reach, pole);
+        let (mut elbow, mut end) = solve(along);
+        if self.role == Role::Dealer {
+            // Aim along the forearm instead of forcing the same hand angle
+            // at the tray, shoe and hole card. Re-solve around the palm so
+            // turning the fingers doesn't move the point of contact.
+            for _ in 0..3 {
+                let fore = (end - elbow).normalize();
+                let heading = fore.lerp(forward - outward * 0.22, 0.24).with_z(0.0).normalize_or(forward);
+                along = (heading - Vec3::Z * 0.235).normalize();
+                (elbow, end) = solve(along);
+            }
+        }
         let swing = Quat::from_rotation_arc((e - s).normalize(), (elbow - s).normalize());
-        let bend = Quat::from_rotation_arc(swing * (w - e).normalize(), (end - elbow).normalize());
         self.turn(u, swing * upper.rotation)?;
+        if self.role == Role::Dealer {
+            // The human hand points down local X, palm toward local Y.
+            // Turn the cuff with the hand, leaving only the small bend
+            // between the forearm and fingers for the wrist joint.
+            let across = along.cross(Vec3::NEG_Z).normalize();
+            let flat = Quat::from_mat3(&Mat3::from_cols(along, across.cross(along), across));
+            let hand_turn = Quat::from_axis_angle(along, side * 0.24 + roll) * flat;
+            let straight = hand_turn * self.skeleton.locals[h].rotation.inverse();
+            let axis = straight * self.pose[h].translation.normalize();
+            let cuff = Quat::from_rotation_arc(axis, (end - elbow).normalize()) * straight;
+            self.turn(f, cuff)?;
+            return self.turn(h, hand_turn);
+        }
+        let bend = Quat::from_rotation_arc(swing * (w - e).normalize(), (end - elbow).normalize());
         self.turn(f, bend * swing * fore.rotation)?;
         // Derive the palm normal separately for the mirrored hands.
         let axis = knuckles.try_normalize()?;
@@ -557,13 +596,14 @@ mod tests {
     }
 
     #[test]
-    fn dealer_reaches_the_release_and_flip_at_native_scale() {
+    fn dealer_keeps_the_wrist_in_line_at_rest_and_through_the_deal_and_flip() {
         // Human upper arm / forearm / knuckles from the local skeleton.nif;
         // CardTable01's long edge divided by the menu table's is about 2.36.
         let scale = 2.36;
         let deal = Motion { deal: 1.0, leaning: 1.0, to_player: true, ..default() };
         let flip = Motion { flip: 1.0, ..default() };
-        for (right, motion) in [(false, deal), (true, flip)] {
+        let shoe = Motion { leaning: 1.0, ..default() };
+        for (right, motion) in [(false, deal), (false, shoe), (true, flip), (false, Motion::default()), (true, Motion::default())] {
             let p = blocking(Role::Dealer, 0.0, &motion);
             let side = if right { 1.0 } else { -1.0 };
             let shoulder = p.shoulders - Vec3::X * side * 5.8;
@@ -583,6 +623,7 @@ mod tests {
                 Transform::from_xyz(7.0, 0.0, -0.8),
                 Transform::from_xyz(0.5, 0.0, side * 1.5),
             ];
+            skeleton.locals = pose.clone();
             let mut person = Person {
                 role: Role::Dealer, original: None, skeleton: Arc::new(skeleton), height: 1.0,
                 idle: BlendPlayer::new(Vec::new(), Arc::new(Vec::new())), pose,
@@ -590,7 +631,15 @@ mod tests {
             let target = p.palms[right as usize];
             person.arm(right, p.facing, target, p.roll).unwrap();
             let wrist = person.at(3);
-            assert!(wrist.transform_point(Vec3::X * 4.2).distance(target) < 0.01);
+            let forearm = (wrist.translation - person.at(2).translation).normalize();
+            let bend = forearm.angle_between(wrist.rotation * Vec3::X).to_degrees();
+            assert!(bend < 30.0, "wrist bends {bend} degrees at {target:?}");
+            let error = wrist.transform_point(Vec3::X * 4.2).distance(target);
+            if target == SHOE {
+                assert!(error < 0.75, "must reach the near edge of the shoe: {error}");
+            } else {
+                assert!(error < 0.01, "missed palm centre {target:?} by {error}");
+            }
             assert!((shoulder.distance(person.at(2).translation) * scale - 17.36).abs() < 0.01);
             assert!((person.at(2).translation.distance(wrist.translation) * scale - 18.13).abs() < 0.01);
         }
