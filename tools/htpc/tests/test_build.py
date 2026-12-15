@@ -29,7 +29,6 @@ class Pipeline(unittest.TestCase):
         (self.root / "tools/htpc").mkdir(parents=True)
         for name in ("Cargo.toml", "Cargo.lock", "engine/Cargo.lock"):
             (self.root / name).write_text("initial")
-        self.write_lock()
         for name in ("build.py", "pgo.py", "train.rs"):
             shutil.copyfile(HERE / name, self.root / "tools/htpc" / name)
         self.llvm = self.root.parent / "lib/rustlib" / build.HOST / "bin/llvm-profdata"
@@ -37,7 +36,6 @@ class Pipeline(unittest.TestCase):
         self.llvm.touch()
         self.version = "23.1.5-rust-1.100.1-stable"
         self.ldd = "libc.so.6 => /lib/libc.so.6"
-        self.clean = []
         self.cached_package = "engine/vendor/bevy_render"
         self.enterContext(mock.patch.dict(os.environ))
         os.environ.pop("NVF_LLVM_PROFDATA", None)
@@ -47,11 +45,6 @@ class Pipeline(unittest.TestCase):
         self.enterContext(mock.patch.object(build, "run", self.fake_run))
         self.disk = self.enterContext(mock.patch.object(build.shutil, "disk_usage"))
         self.disk.return_value.free = 120 * build.GIB
-
-    def write_lock(self):
-        (self.root / "engine/Cargo.lock").write_text(
-            'package = [{name="nvforever"}, {name="nvf-play"}, {name="fnv-game"}, '
-            '{name="bevy_render"}, {name="nvf-external", source="registry"}]')
 
     def fake_run(self, *args, env=None, stderr=None):
         if args == ("rustc", "-vV"):
@@ -64,7 +57,7 @@ class Pipeline(unittest.TestCase):
             return 'target_feature="fma"'
         if args == ("cargo", "-V"):
             return "cargo test-version"
-        if args[:2] in (("cargo", "build"), ("cargo", "clean")):
+        if args[:2] == ("cargo", "build"):
             self.assertNotIn("--jobs", args)
             self.assertNotIn("-j", args)
             self.assertIn("--release", args)
@@ -73,16 +66,14 @@ class Pipeline(unittest.TestCase):
             target = args[args.index("--target-dir") + 1]
             self.assertTrue(target.is_relative_to(self.work))
             self.assertEqual(str(target), env["CARGO_BUILD_BUILD_DIR"])
-            if args[1] == "clean":
-                self.assertEqual(target, self.work / "native-target")
-                self.clean.append([args[i + 1] for i, a in enumerate(args) if a == "-p"])
-                return ""
+            self.assertEqual(target.parent, Path(env["TMPDIR"]))
+            self.assertFalse(target.exists(), "Cargo must create its own target")
+            target.mkdir()
             self.envs.append(env)
             if env["RUSTC_WRAPPER"]:
                 self.assertTrue(Path(env["RUSTC_WRAPPER"]).is_file())
                 self.wrapper(env)
             exe = target / "from cargo, not a guessed path"
-            target.mkdir(exist_ok=True)
             exe.write_bytes(b"sample")
             cached = {"reason": "compiler-artifact", "fresh": True, "target": {"kind": ["lib"], "name": "lib"},
                       "manifest_path": str(self.root / self.cached_package / "Cargo.toml")}
@@ -109,7 +100,7 @@ class Pipeline(unittest.TestCase):
     def wrapper(self, env):
         package = self.root / "engine/nvforever"
         entry = package / "src/bin/nvforever.rs"
-        args = ["rustc", "--target", build.HOST, str(entry)]
+        args = ["rustc", "--target", build.HOST, str(package / "src/main.rs")]
         flag = env["NVF_PGO_FLAG"]
         for path in ("crates/fnv-game", "engine/nvf-play", "engine/nvforever"):
             lib = dict(env, CARGO_MANIFEST_DIR=str(self.root / path))
@@ -118,6 +109,8 @@ class Pipeline(unittest.TestCase):
         for path in ("engine/vendor/bevy_render", "vendor/rapier3d", "registry"):
             vendor = dict(env, CARGO_MANIFEST_DIR=str(self.root / path))
             self.assertEqual(pgo.command(args.copy(), vendor), args)
+        self.assertFalse(Path(env["NVF_PGO_MARKER"]).exists())
+        args[-1] = str(entry)
         binary = dict(env, CARGO_MANIFEST_DIR=str(package), CARGO_BIN_NAME="nvforever")
         command = pgo.command(args.copy(), binary)
         if flag.startswith("-Cprofile-generate="):
@@ -154,39 +147,50 @@ class Pipeline(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "llvm-tools"):
             self.step("generate")
 
-    def test_native_stages_share_only_dependency_cache_and_respect_jobs(self):
-        with mock.patch.dict(os.environ, CARGO_BUILD_JOBS="16"):
+    def test_builds_use_disposable_targets_and_respect_jobs(self):
+        with mock.patch.dict(os.environ, CARGO_BUILD_JOBS="16", CARGO_TARGET_DIR="shared",
+                             CARGO_BUILD_BUILD_DIR="shared", CARGO_BIN_NAME="nvforever",
+                             CARGO_MANIFEST_DIR=str(self.root / "engine/nvforever"),
+                             LLVM_PROFILE_FILE="ambient.profraw"):
             self.step("native")
             self.train()
             self.step("merge")
             self.step("use")
-        self.assertEqual(self.clean, [["nvforever", "nvf-play", "fnv-game"]] * 2)
+        self.assertEqual({p.name for p in self.work.iterdir()}, {"native", "generate", "merge", "use"})
         for stage, env in zip(("native", "generate", "use"), self.envs, strict=True):
+            self.assertNotIn("CARGO_TARGET_DIR", env)
+            self.assertNotIn("CARGO_BIN_NAME", env)
+            self.assertNotIn("CARGO_MANIFEST_DIR", env)
+            self.assertNotIn("LLVM_PROFILE_FILE", env)
+            self.assertFalse(Path(env["TMPDIR"]).exists())
             self.assertEqual(env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"), NATIVE_FLAGS)
             record = json.loads((self.work / stage / "build.json").read_text())
             self.assertEqual(record["flags"], NATIVE_FLAGS)
             self.assertEqual(env["CARGO_BUILD_JOBS"], "16")
-            self.assertEqual(env["CARGO_BUILD_BUILD_DIR"], str(self.work / "native-target"))
-        self.assertTrue((self.work / "native/nvforever").is_file())
+            self.assertTrue((self.work / stage / "nvforever").is_file())
 
-    def test_retry_after_failure_invalidates_partial_project_build(self):
+    def test_retry_after_failure_discards_partial_project_build(self):
         self.ldd = "libexample.so.1 => not found"
         with self.assertRaisesRegex(ValueError, "libexample"):
             self.step("generate")
-        self.assertFalse((self.work / "generate").exists())
-        self.assertFalse(Path(self.envs[0]["TMPDIR"]).exists())
+        self.assertEqual(list(self.work.iterdir()), [])
         self.ldd = "libexample.so.1 => /lib/libexample.so.1"
         self.step("generate")
-        self.assertEqual(self.clean, [["nvforever", "nvf-play", "fnv-game"]])
+        self.assertTrue((self.work / "generate/nvforever").is_file())
 
-    def test_reused_project_code_or_stale_cache_cannot_be_published(self):
+    def test_missing_binary_wrapper_invocation_blocks_publication(self):
+        with mock.patch.object(self, "wrapper"), self.assertRaisesRegex(ValueError, "PGO wrapper"):
+            self.step("generate")
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_reused_project_code_or_stale_native_build_cannot_be_published(self):
         self.step("native")
         self.cached_package = "crates/fnv-game"
         with self.assertRaisesRegex(ValueError, "cached project artifact"):
             self.step("generate")
         self.assertFalse((self.work / "generate").exists())
         (self.root / "Cargo.toml").write_text("changed")
-        with self.assertRaisesRegex(ValueError, "stale native target"):
+        with self.assertRaisesRegex(ValueError, "stale native inputs"):
             self.step("generate")
         self.assertEqual(len(self.envs), 2)
 
@@ -230,6 +234,7 @@ class Pipeline(unittest.TestCase):
         self.step("use")
         generate, use = self.envs
         self.assertEqual(generate["CARGO_ENCODED_RUSTFLAGS"], use["CARGO_ENCODED_RUSTFLAGS"])
+        self.assertEqual(generate["NVF_PGO_FLAG"], f"-Cprofile-generate={self.work / 'unassigned'}")
         self.assertEqual(use["NVF_PGO_FLAG"], f"-Cprofile-use={profile}")
         with self.assertRaisesRegex(ValueError, "overwrite"):
             self.step("generate")

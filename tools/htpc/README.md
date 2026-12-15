@@ -71,12 +71,12 @@ regardless of timings. Keep the installed portable build as the fallback.
 - `--release --locked`, incremental off, line tables retained. No job or memory
   limit imposed by the scripts. `--min-free-gib` defaults to 32 **before each
   build**; this is a disk preflight, not a quota. Monitor available space.
-- Portable builds use a temporary target. The native stages share one private
-  `<work>/native-target` for external dependencies. Wrapper-injected flags
-  aren't part of Cargo's fingerprint, so the script uses package-scoped
-  `cargo clean` there before reuse and rejects cached project code. The cache
-  persists even on failure; delete it when finished, with no active builds.
-  Timings for warm stages include only the work actually done.
+- Each build lets Cargo create a fresh temporary target and build directory
+  under `--work`. Dependencies recompile each time because Cargo doesn't
+  fingerprint the PGO flags added by the wrapper. On success or failure the
+  script discards the temporary tree without running `cargo clean`. It never
+  uses or modifies an old `native-target`. Start a new work path when
+  switching from the old script; don't add or edit `CACHEDIR.TAG` files.
 - [Rust PGO](https://doc.rust-lang.org/rustc/profile-guided-optimization.html)
   flags apply via a temporary `RUSTC_WRAPPER` only to target builds under
   `crates/` and `engine/nvf*`, not dependencies from the registry, vendored
