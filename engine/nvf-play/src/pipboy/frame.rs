@@ -655,8 +655,8 @@ pub fn draw(
     } else {
         false
     };
-    let status = pip.page == Page::Stats && pip.tab() == 0;
-    let want = pip.shown().then(|| (pip.page, pip.tab(), pip.frame, tiled, lifted, crate::cjk_font::revision(), status.then(crate::pad::labels)));
+    let owned_perks = pip.page == Page::Stats && pip.tab() == 3 && !pip.perk_browser;
+    let want = pip.shown().then(|| (pip.page, pip.tab(), pip.frame, tiled, lifted, crate::cjk_font::revision(), owned_perks.then(crate::pad::labels)));
     if want == *shown && (want.is_none() || !roots.is_empty()) {
         return;
     }
@@ -679,7 +679,7 @@ pub fn draw(
         if !tiled {
             hand_built_page(r, &mut c, page, tab);
         }
-        if status {
+        if owned_perks {
             super::stats::browser_button(r, &mut c);
         }
     });
