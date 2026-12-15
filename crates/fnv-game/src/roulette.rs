@@ -1,7 +1,7 @@
 //! Roulette at the casinos' tables (docs/spec-notes/roulette.md): the wheel's 38 pockets,
 //! the places a bet can go (the table's model's bet points), what each pays, the bets on
 //! the table, the spin and the paying out. The casino record, the player's earnings and
-//! the winnings levels are blackjack's (`crate::blackjack`); the engine draws the table and
+//! the winnings levels are shared (`crate::casino`); the engine draws the table and
 //! the wheel (nvf-play `roulette`, nvforever `roulette_view.rs`).
 
 use crate::game::Game;
@@ -19,6 +19,8 @@ pub const MENU_CODE: u16 = 1082;
 pub const DOUBLE_ZERO: u8 = 37;
 /// Pockets on the wheel [documented: the help message, "38 colored and numbered pockets"].
 pub const POCKETS: usize = 38;
+/// One chip stack per point, at most ten stacks on the felt.
+pub const MAX_BETS: usize = 10;
 /// The wheel's pockets in the order its picture puts them, from the picture's left edge
 /// (`textures\terminals\nv_roulette\nv_roulette03.dds`, 38 equal cells along its width)
 /// [observed: the picture]; the American wheel's order run backwards.
@@ -125,14 +127,17 @@ pub struct Spot {
 }
 
 impl Spot {
-    /// The chips a winning bet is paid for each chip staked, the stake coming back too:
-    /// 36 over the numbers covered, less one, as a real double-zero wheel pays (35 to 1
-    /// straight up … 1 to 1 on red); the top line's five pay 6 to 1 [hypothesis: the
-    /// original's payouts are not in the plugins; these are the American table's].
+    /// Net odds by bet type, not by coverage: the zeros add winners without changing odds.
     pub fn payout(&self) -> u32 {
         match self.kind {
+            Kind::StraightUp => 35,
+            Kind::Split => 17,
+            Kind::Street | Kind::Basket => 11,
+            Kind::Corner => 8,
             Kind::TopLine => 6,
-            _ => 36 / self.numbers.len().max(1) as u32 - 1,
+            Kind::SixLine => 5,
+            Kind::Dozen(_) | Kind::Column(_) => 2,
+            Kind::Low | Kind::High | Kind::Red | Kind::Black | Kind::Even | Kind::Odd => 1,
         }
     }
 
@@ -192,11 +197,11 @@ fn number(col: u8, row: u8) -> u8 {
 ///   `S13`–`S15` at the far end: the columns' 2 to 1 (near, middle, far row).
 pub fn spot(point: &str) -> Option<Spot> {
     let p = point.trim().to_ascii_uppercase();
-    let (head, num) = p.split_at(1);
+    let (head, num) = p.split_at_checked(1)?;
     let n: u8 = num.parse().ok()?;
     let mk = |kind: Kind, mut numbers: Vec<u8>| {
         numbers.sort_unstable();
-        Some(Spot { point: p.clone(), kind, numbers })
+        Some(Spot { point: format!("{head}{n:02}"), kind, numbers })
     };
     let z = DOUBLE_ZERO;
     if head == "S" {
@@ -209,14 +214,16 @@ pub fn spot(point: &str) -> Option<Spot> {
                 mk(Kind::Dozen(d), (12 * (d - 1) + 1..=12 * d).collect())
             }
             5 => mk(Kind::Low, (1..=18).collect()),
-            6 => mk(Kind::Even, (1..=36).filter(|x: &u8| x.is_multiple_of(2)).collect()),
-            8 => mk(Kind::Red, REDS.to_vec()),
-            9 => mk(Kind::Black, (1..=36).filter(|x| !REDS.contains(x)).collect()),
-            11 => mk(Kind::Odd, (1..=36).filter(|x: &u8| !x.is_multiple_of(2)).collect()),
+            6 => mk(Kind::Even, (0..=z).step_by(2).collect()),
+            // The game's colour bets alternate from the right end of the strip.
+            // Unlike the painted colours this pays red on 0 and black on 00.
+            8 => mk(Kind::Red, WHEEL_STRIP.into_iter().rev().step_by(2).collect()),
+            9 => mk(Kind::Black, WHEEL_STRIP.into_iter().rev().skip(1).step_by(2).collect()),
+            11 => mk(Kind::Odd, (1..=z).step_by(2).collect()),
             12 => mk(Kind::High, (19..=36).collect()),
             13..=15 => {
                 let row = n - 12;
-                mk(Kind::Column(row), (1..=12).map(|c| number(c, row)).collect())
+                mk(Kind::Column(row), (row % 3..=z).step_by(3).collect())
             }
             _ => None,
         };
@@ -338,22 +345,9 @@ pub fn first_help(g: &mut Game) -> Option<(String, String)> {
     Some((m.title.clone().unwrap_or_default(), text))
 }
 
-/// A spun pocket: each pocket as likely [hypothesis].
+/// One draw for the pocket, independent of Luck and the bets on the table.
 pub fn spin(rng: &mut ChaCha8Rng) -> u8 {
     (rng.next_u32() % POCKETS as u32) as u8
-}
-
-/// A spin for the bets on `table` with the player's Luck tilt (`crate::casino::luck_tilt`,
-/// casino-luck.md §4): a pocket that loses the player chips is spun once more with a high
-/// Luck's chance, one that wins them chips with a low Luck's; the second spin stands
-/// [hypothesis: the original's way is not in the data].
-pub fn spin_with_luck(rng: &mut ChaCha8Rng, table: &Table, tilt: f64) -> u8 {
-    let pocket = spin(rng);
-    let net = table.net(pocket);
-    if net != 0 && crate::casino::luck_redraws(tilt, net > 0, rng) {
-        return spin(rng);
-    }
-    pocket
 }
 
 /// Why a bet was refused.
@@ -363,7 +357,9 @@ pub enum Refusal {
     NoSpot,
     /// More than the player's chips on the table.
     Chips,
-    /// Over the table's maximum on one spot.
+    /// Already bet on this point.
+    Occupied,
+    /// Too many spots or over the table's total stake limit.
     Limit,
     /// No bet there to take back.
     NoBet,
@@ -405,45 +401,43 @@ impl Table {
         self.bets.iter().find(|(s, _)| s.point.eq_ignore_ascii_case(point)).map_or(0, |(_, a)| *a)
     }
 
-    /// The bet the next chips would make: between the minimum and the maximum.
-    pub fn clamp_bet(&self, bet: u32) -> u32 {
-        bet.clamp(self.min_bet, self.max_bet)
+    /// The next stake is bounded by the whole layout and the chips still free.
+    /// A full layout leaves the selector at zero until room is made.
+    pub fn clamp_bet(&self, bet: u32, chips: u32) -> u32 {
+        if self.bets.len() >= MAX_BETS {
+            return 0;
+        }
+        bet.max(self.min_bet).min(self.max_bet.min(chips).saturating_sub(self.total()))
     }
 
-    /// The bet one step up or down: by 1 under 10, 5 under 50, 25 from there (as
-    /// blackjack's, blackjack.md §5) [design].
-    pub fn step_bet(&self, bet: u32, up: bool) -> u32 {
-        let step = |b: u32| if b < 10 { 1 } else if b < 50 { 5 } else { 25 };
-        let next = if up { bet + step(bet) } else { bet.saturating_sub(step(bet.saturating_sub(1))) };
-        self.clamp_bet(next)
+    pub fn step_bet(&self, bet: u32, up: bool, chips: u32) -> u32 {
+        if !up && bet <= self.min_bet {
+            return bet;
+        }
+        self.clamp_bet(crate::casino::step_bet(bet, up, false), chips)
     }
 
-    /// Whether `amount` more can go on `point` with `chips` carried: the spot's stake no
-    /// more than the table's maximum, the table's no more than the chips [hypothesis].
+    /// Only distinct points may be played; changing a stake requires removing it first.
     pub fn can_place(&self, point: &str, amount: u32, chips: u32) -> Result<Spot, Refusal> {
         let s = spot(point).ok_or(Refusal::NoSpot)?;
-        if amount == 0 || self.total() + amount > chips {
-            return Err(Refusal::Chips);
+        if self.on(&s.point) != 0 {
+            return Err(Refusal::Occupied);
         }
-        if self.on(point) + amount > self.max_bet {
+        let total = self.total();
+        if self.bets.len() >= MAX_BETS || total >= self.max_bet || amount > self.max_bet - total {
             return Err(Refusal::Limit);
+        }
+        if amount == 0 || amount > chips.saturating_sub(total) {
+            return Err(Refusal::Chips);
         }
         Ok(s)
     }
 
-    /// Put `amount` on `point`: the spot's stake after.
+    /// Put `amount` on an unoccupied point.
     pub fn place(&mut self, point: &str, amount: u32, chips: u32) -> Result<u32, Refusal> {
         let s = self.can_place(point, amount, chips)?;
-        match self.bets.iter_mut().find(|(b, _)| b.point == s.point) {
-            Some((_, a)) => {
-                *a += amount;
-                Ok(*a)
-            }
-            None => {
-                self.bets.push((s, amount));
-                Ok(amount)
-            }
-        }
+        self.bets.push((s, amount));
+        Ok(amount)
     }
 
     /// Take the bet on `point` back: its stake.
@@ -542,13 +536,13 @@ mod tests {
         assert_eq!(s("S01").numbers, vec![DOUBLE_ZERO]);
         assert_eq!(s("S03").numbers, vec![0]);
         assert_eq!(s("S07").numbers, (13..=24).collect::<Vec<u8>>());
-        assert_eq!(s("S13").numbers, vec![1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34]);
-        assert_eq!(s("S15").numbers[0], 3);
+        assert_eq!(s("S13").numbers, vec![1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34, DOUBLE_ZERO]);
+        assert_eq!(s("S15").numbers[0], 0);
         assert_eq!(s("S08").kind, Kind::Red);
     }
 
     #[test]
-    fn payouts_follow_the_numbers_covered() {
+    fn payouts_follow_the_bet_kind() {
         let pays = |p: &str| spot(p).unwrap().payout();
         assert_eq!(pays("B02"), 35);
         assert_eq!(pays("C02"), 17);
@@ -572,14 +566,19 @@ mod tests {
     fn bets_are_placed_limited_and_paid() {
         let mut t = Table::new(1, 200);
         assert_eq!(t.place("D12", 10, 50), Ok(10));
-        assert_eq!(t.place("D12", 5, 50), Ok(15));
+        assert_eq!(t.place("d12", 5, 50), Err(Refusal::Occupied));
+        assert_eq!(t.remove("D12"), Ok(10));
+        assert_eq!(t.place("D12", 15, 50), Ok(15));
         assert_eq!(t.place("S08", 40, 50), Err(Refusal::Chips));
         assert_eq!(t.place("S08", 35, 50), Ok(35));
         assert_eq!(t.total(), 50);
         assert_eq!(t.place("Z1", 1, 500), Err(Refusal::NoSpot));
         let mut big = Table::new(1, 200);
         assert_eq!(big.place("S08", 150, 1000), Ok(150));
-        assert_eq!(big.place("S08", 100, 1000), Err(Refusal::Limit));
+        assert_eq!(big.place("s8", 1, 1000), Err(Refusal::Occupied));
+        assert_eq!(big.place("S09", 100, 1000), Err(Refusal::Limit));
+        assert_eq!(big.place("S09", 50, 1000), Ok(50));
+        assert_eq!(big.clamp_bet(1, 1000), 0);
         // 17 is black: the straight-up wins 35 to 1, red loses.
         let (paid, net) = t.settle(17);
         assert_eq!(paid[0], Paid { point: "D12".into(), stake: 15, back: 15 * 36 });
@@ -588,24 +587,36 @@ mod tests {
         assert!(t.bets.is_empty());
         assert_eq!(t.spins, 1);
         assert_eq!(t.remove("D12"), Err(Refusal::NoBet));
-        // The zeros lose every outside bet.
-        let mut z = Table::new(1, 200);
-        z.place("S05", 10, 100).unwrap();
-        z.place("S12", 10, 100).unwrap();
-        assert_eq!(z.settle(DOUBLE_ZERO).1, -20);
     }
 
     #[test]
-    fn bet_steps() {
-        let t = Table::new(1, 200);
-        assert_eq!(t.step_bet(1, true), 2);
-        assert_eq!(t.step_bet(9, true), 10);
-        assert_eq!(t.step_bet(10, true), 15);
-        assert_eq!(t.step_bet(10, false), 9);
-        assert_eq!(t.step_bet(50, true), 75);
-        assert_eq!(t.step_bet(50, false), 45);
-        assert_eq!(t.step_bet(200, true), 200);
-        assert_eq!(t.step_bet(1, false), 1);
+    fn only_ten_distinct_spots_even_with_chips_to_spare() {
+        let mut t = Table::new(1, 200);
+        for p in points().iter().take(10) {
+            t.place(p, 2, 500).unwrap();
+        }
+        assert_eq!(t.place("S08", 1, 500), Err(Refusal::Limit));
+        assert_eq!(t.step_bet(0, true, 500), 0);
+        assert_eq!(t.total(), 20);
+        assert_eq!(t.remove("A01"), Ok(2));
+        assert_eq!(t.step_bet(0, true, 500), 1);
+        assert_eq!(t.place("S08", 1, 500), Ok(1));
+    }
+
+    #[test]
+    fn bet_steps_use_the_remaining_balance_and_table_limit() {
+        let mut t = Table::new(1, 200);
+        assert_eq!(t.step_bet(10, true, 500), 15);
+        assert_eq!(t.step_bet(10, false, 500), 9);
+        assert_eq!(t.step_bet(40, true, 500), 50);
+        assert_eq!(t.step_bet(100, true, 500), 125);
+        t.place("D12", 152, 500).unwrap();
+        assert_eq!(t.step_bet(40, true, 500), 48);
+        assert_eq!(t.step_bet(48, false, 500), 40);
+        assert_eq!(t.clamp_bet(152, 160), 8);
+        assert_eq!(t.step_bet(8, true, 160), 8);
+        assert_eq!(t.step_bet(1, false, 160), 1);
+        assert_eq!(t.clamp_bet(1, 152), 0);
     }
 
     #[test]
@@ -623,33 +634,25 @@ mod tests {
     }
 
     #[test]
-    fn luck_tilts_the_wheel_slightly() {
-        // The net before the spin is the settle's.
-        let mut t = Table::new(1, 200);
-        t.place("S08", 10, 100).unwrap();
-        t.place("D12", 5, 100).unwrap();
-        for pocket in 0..POCKETS as u8 {
-            let mut c = t.clone();
-            assert_eq!(t.net(pocket), c.settle(pocket).1, "{pocket}");
+    fn outside_bets_include_both_green_pockets_without_changing_odds() {
+        for (p, winning) in [(0, ["S06", "S08", "S15"]), (DOUBLE_ZERO, ["S11", "S09", "S13"])] {
+            for i in 4..=15 {
+                let point = format!("S{i:02}");
+                let mut t = Table::new(1, 200);
+                t.place(&point, 10, 200).unwrap();
+                let net = if !winning.contains(&point.as_str()) { -10 } else if i >= 13 { 20 } else { 10 };
+                assert_eq!(t.net(p), net, "{point} on {p}");
+                assert_eq!(t.settle(p).1, net, "{point} on {p}");
+            }
         }
-        // Red alone: 18 of 38 pockets win straight; Luck 10 brings it near half, Luck 1 lower.
-        let mut red = Table::new(1, 200);
-        red.place("S08", 1, 100).unwrap();
-        let rate = |luck: f64| {
-            let mut rng = ChaCha8Rng::seed_from_u64(11);
-            let n = 200_000;
-            let tilt = crate::casino::luck_tilt_by(luck, crate::casino::TEST_STEP);
-            (0..n).filter(|_| red.net(spin_with_luck(&mut rng, &red, tilt)) > 0).count() as f64 / n as f64
-        };
-        let (low, mid, high) = (rate(1.0), rate(5.0), rate(10.0));
-        let p = 18.0 / 38.0;
-        assert!((mid - p).abs() < 0.005, "{mid}");
-        assert!((high - (p + (1.0 - p) * 0.10 * p)).abs() < 0.005, "{high}");
-        assert!((low - (p - p * 0.08 * (1.0 - p))).abs() < 0.005, "{low}");
-        // Neutral Luck spins exactly as the plain wheel.
-        let (mut a, mut b) = (ChaCha8Rng::seed_from_u64(4), ChaCha8Rng::seed_from_u64(4));
-        for _ in 0..100 {
-            assert_eq!(spin_with_luck(&mut a, &red, 0.0), spin(&mut b));
+        for (i, count) in (4..=15).zip([12, 18, 19, 12, 19, 19, 12, 19, 18, 13, 12, 13]) {
+            assert_eq!(spot(&format!("S{i:02}")).unwrap().numbers.len(), count);
+        }
+        let red = spot("S08").unwrap();
+        let black = spot("S09").unwrap();
+        for p in 1..=36 {
+            assert_eq!(red.covers(p), colour(p) == Colour::Red);
+            assert_eq!(black.covers(p), colour(p) == Colour::Black);
         }
     }
 

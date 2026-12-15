@@ -1,0 +1,17 @@
+[[scenario]]
+name = "casino-rewards"
+source = "Casino settlement at The Tops. A five-chip natural crosses the first tier, a middle cherry on the slots earns the second, and reaching the limit closes blackjack with a ban."
+areas = ["slots", "blackjack"]
+paths = ["crates/fnv-game/src/casino.rs", "crates/fnv-game/src/blackjack.rs", "crates/fnv-game/src/slots.rs", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/slots.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_BLACKJACK = "12:chips:144C3F:500,13:earnings:144C3F:2499,14:open:144C3F,16:help,17:stack:Ah-9c-Kd-7s,17.5:bet:5,18:deal,27:earnings:144C3F:4999,46:earnings:144C3F:9999,47:open:144C3F,49:stack:Ah-9c-Kd-7s,49.5:bet:5,50:deal,59:open:144C3F", NVF_PLAY_TEST_SLOTS = "28:open:144C3F,30:help,31:bet:10,31.5:reels:1-7-2,32:spin" }
+args = ["--cell", "GSHouseInterior02", "--play", "--no-voice"]
+run_seconds = 62
+order = [[
+  "blackjack: round 1 over: blackjack (dealer 16); paid 13, net 8; 508 chips, earnings 2507 (level 1)",
+  "blackjack: closed (casino reward)",
+  "slots: the reels stop on Bell Cherry BAR: One cherry pays 2 x 10 = 20 chips, net 20; earnings 5019 of 10000 (level 2)",
+  "slots: closed (reward tier 2 at The Tops)",
+  "blackjack: round 1 over: blackjack (dealer 16); paid 13, net 8; 536 chips, earnings 10007 (level 4)",
+  "blackjack: closed (banned from the casino)",
+  "blackjack: The Tops refused (Banned",
+]]

@@ -1104,7 +1104,7 @@ pub struct PlayerState {
     /// SetInCharGen.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub in_chargen: bool,
-    /// Casino winnings level (0–4) per casino (CSNO), set by the casino games (Layer 6).
+    /// Highest comp tier reached per casino (CSNO). Script queries use the current net instead.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub casino_levels: BTreeMap<FormId, i32>,
     /// The net chips won at each casino over every game (`crate::casino`; a ban at the

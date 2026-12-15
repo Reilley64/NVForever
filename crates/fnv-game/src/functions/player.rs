@@ -501,9 +501,8 @@ pub fn get_in_chargen(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, Stri
 }
 
 /// The player's winnings level (0–4) at a casino (CSNO) [documented: catalogue
-/// summaries of GetCasinoWinningsLevel and GetCasinoWinningStage]: set by the casino
-/// games (Layer 6) or a runner input; 0 until then. The shared No Casino Bans read
-/// view preserves the saved standing (blackjack.md §4).
+/// summaries of GetCasinoWinningsLevel and GetCasinoWinningStage]: based on
+/// current earnings, not the highest reward already triggered (blackjack.md §4).
 pub fn get_casino_winnings_level(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     Ok(Value::Num(f64::from(crate::casino::script_winnings_level(g, a.form(0)?))))
 }

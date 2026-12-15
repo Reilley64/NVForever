@@ -7,9 +7,8 @@
 //!
 //! - The bet is taken from the chips as the cards are dealt (and again for a double or a
 //!   split); what a hand wins comes back as it is settled. The round's net goes to the
-//!   player's earnings at the casino (`fnv_game::blackjack::add_earnings`), which set the
-//!   winnings level the casino's scripts read; at the max winnings the player is banned
-//!   and the menu closes after the round.
+//!   player's earnings at the casino (`fnv_game::casino::settle_round`). The menu
+//!   closes after the first round to reach each reward tier or an enabled ban.
 //! - The cards come out one after another as the models' sequences deal them
 //!   ([`DEAL_GAP`]); the buttons wait until they are down.
 //! - The first time, the help message `HelpBlackjack` comes up over the menu, as
@@ -70,7 +69,7 @@ pub const REVEAL_SECONDS: f32 = 0.35;
 pub const REVEAL_PAUSE: f32 = 0.65;
 /// Seconds the shuffle takes before the deal [design].
 pub const SHUFFLE_SECONDS: f32 = 1.0;
-/// Seconds the table stays after the round that banned the player [design].
+/// Seconds the table stays after reaching a new reward tier or ban [design].
 pub const END_SECONDS: f32 = 3.0;
 /// Seconds the menu takes to fade as it closes.
 pub const LEAVE_SECONDS: f32 = 0.5;
@@ -138,8 +137,8 @@ pub struct Session {
     sounds: Vec<(f32, UiEvent)>,
     /// Hands won to show as highlights when their time comes: whether it was a blackjack.
     wins: Vec<(f32, bool)>,
-    /// The round took the earnings to the max: the menu closes then.
-    pub banned_at: Option<f32>,
+    /// End of payout and newly reached reward tier (4 for an enabled ban).
+    tier_exit: Option<(f32, i32)>,
     pub leaving: Option<(f32, &'static str)>,
     /// The test aid plays by itself.
     auto: bool,
@@ -219,7 +218,7 @@ fn after_discard(discard: &Option<(f32, Vec<Shown>)>, t: f32) -> f32 {
 impl Session {
     /// The menu's buttons wait for the cards.
     pub fn busy(&self, now: f32) -> bool {
-        now < self.busy_until || self.help.is_some() || self.leaving.is_some() || self.banned_at.is_some() || self.coop.as_ref().is_some_and(|c| c.asked.is_some_and(|t| now - t < ASK_SECONDS))
+        now < self.busy_until || self.help.is_some() || self.leaving.is_some() || self.tier_exit.is_some() || self.coop.as_ref().is_some_and(|c| c.asked.is_some_and(|t| now - t < ASK_SECONDS))
     }
 
     /// At a shared table with no hand of this player's under way, one may start (or sit
@@ -640,9 +639,9 @@ fn open(
     // The player's Luck (casino-luck.md §6); a shared table's dealer deals for every
     // seat, so it plays straight there.
     if !shared {
-        table.luck_tilt = with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck_tilt(&mut rt.game));
+        table.luck = with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck(&mut rt.game));
     }
-    info!("blackjack: Luck tilt {:+.2} (casino-luck.md)", table.luck_tilt);
+    info!("blackjack: Luck {}", table.luck);
     table.stack(&std::mem::take(&mut aid.stack));
     let earnings = rt.game.player.casino_earnings.get(&r.casino).copied().unwrap_or(0);
     info!(
@@ -697,7 +696,7 @@ fn open(
         pending: None,
         sounds: Vec::new(),
         wins: Vec::new(),
-        banned_at: None,
+        tier_exit: None,
         leaving: None,
         auto: false,
         leave_after: false,
@@ -832,7 +831,7 @@ fn apply(
                 }
                 continue;
             }
-            _ if s.leaving.is_some() || s.help.is_some() || s.banned_at.is_some() => continue,
+            _ if s.leaving.is_some() || s.help.is_some() || s.tier_exit.is_some() => continue,
             BlackjackInput::Exit => {
                 if s.betting() && now >= s.busy_until {
                     s.begin_leaving(now, "the player left");
@@ -985,7 +984,7 @@ fn follow(
     mut stats: ResMut<BlackjackStats>,
 ) {
     let Some(s) = screen.0.as_mut() else { return };
-    if s.coop.is_none() {
+    if s.coop.is_none() || s.tier_exit.is_some() {
         return;
     }
     if s.leaving.is_some() {
@@ -1035,6 +1034,11 @@ fn follow(
     // Every tell in the order it came: one that ended a hand, then one that dealt the next.
     for view in std::mem::take(&mut net.queue) {
         follow_view(s, rt, &mut sim, &mut stats, &view, tables.as_deref(), now);
+        if s.tier_exit.is_some() {
+            // Don't let the next deal stake this seat during the payout animation.
+            net.leave();
+            break;
+        }
     }
 }
 
@@ -1192,7 +1196,8 @@ fn schedule(s: &mut Session, events: Vec<Event>, mut t: f32, stats: &mut Blackja
                     });
                     s.chips += paid;
                 }
-                s.earnings = rules::add_earnings(&mut rt.game, s.casino, net, s.max_winnings);
+                let (earnings, tier) = fnv_game::casino::settle_round(&mut rt.game, s.casino, net, s.max_winnings);
+                s.earnings = earnings;
                 let level = rules::winnings_level(s.earnings, s.max_winnings);
                 let line = result_line(&outcomes, dealer, net);
                 let names: Vec<&str> = outcomes.iter().map(|(o, _)| o.name()).collect();
@@ -1211,10 +1216,14 @@ fn schedule(s: &mut Session, events: Vec<Event>, mut t: f32, stats: &mut Blackja
                 if net != 0 {
                     s.sounds.push((t, UiEvent::RoundOver { won: net > 0 }));
                 }
-                if level >= 4 {
-                    stats.banned += 1;
-                    info!("blackjack: the earnings reached {} at {}: banned", s.max_winnings, s.def.name);
-                    s.banned_at = Some(t);
+                if let Some(tier) = tier {
+                    s.tier_exit = Some((t, tier));
+                    if tier == 4 {
+                        stats.banned += 1;
+                        info!("blackjack: the earnings reached {} at {}: banned", s.max_winnings, s.def.name);
+                    } else {
+                        info!("blackjack: reached reward tier {tier} at {}", s.def.name);
+                    }
                 }
             }
         }
@@ -1245,7 +1254,7 @@ fn ordinal(i: usize) -> String {
     format!("#{}", i + 1)
 }
 
-/// Timed sounds and lines; the end after a ban; leaving.
+/// Timed sounds and lines; the end after a new reward or ban; leaving.
 fn step(time: AidTime, mut screen: ResMut<BlackjackScreen>, mut next: ResMut<NextState<PlayState>>, mut sounds: MessageWriter<UiSound>, mut flourish: MessageWriter<Flourish>) {
     let Some(s) = screen.0.as_mut() else { return };
     let now = time.elapsed_secs();
@@ -1285,13 +1294,12 @@ fn step(time: AidTime, mut screen: ResMut<BlackjackScreen>, mut next: ResMut<Nex
             s.sounds.push((now + 0.3, UiEvent::Collected { dealer: true }));
         }
     }
-    if s.leave_after && s.betting() && now >= s.busy_until {
-        s.begin_leaving(now, "the player left after the round");
-    }
-    if let Some(at) = s.banned_at {
-        if now - at >= END_SECONDS {
-            s.begin_leaving(now, "banned from the casino");
+    if let Some((at, tier)) = s.tier_exit {
+        if now - at >= END_SECONDS && s.discard.is_none() {
+            s.begin_leaving(now, if tier == 4 { "banned from the casino" } else { "casino reward" });
         }
+    } else if s.leave_after && s.betting() && now >= s.busy_until {
+        s.begin_leaving(now, "the player left after the round");
     }
     if let Some((since, why)) = s.leaving {
         if now - since >= LEAVE_SECONDS {
@@ -1314,7 +1322,7 @@ fn close(mut screen: ResMut<BlackjackScreen>, mut script: Option<ResMut<ScriptSt
         net.leave();
     }
     sounds.write(UiSound { menu: UiMenu::Blackjack, event: UiEvent::Closed });
-    if s.banned_at.is_some() {
+    if let Some((_, 4)) = s.tier_exit {
         if let Some(c) = corner.as_deref_mut() {
             c.push(refusal_line(Closed::Banned, &s.def.name, &s.chip_name).into());
         }
@@ -1365,7 +1373,7 @@ pub fn report_progress_fixture(step: usize) -> BlackjackScreen {
         busy_until: step as f32,
         pending: None,
         sounds: vec![],
-        banned_at: None,
+        tier_exit: None,
         leaving: None,
         auto: false,
         leave_after: false,
@@ -1434,7 +1442,7 @@ mod tests {
             pending: None,
             sounds: Vec::new(),
             wins: Vec::new(),
-            banned_at: None,
+            tier_exit: None,
             leaving: None,
             auto: false,
             leave_after: false,
@@ -1667,6 +1675,31 @@ mod tests {
         assert_eq!(r.chips(), 510, "a win pays 2 to 1: 10 staked, 20 back");
         let lines = r.s().table_lines();
         assert!(lines.iter().any(|l| l.contains("You win")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_new_tier_stops_play_at_once_but_waits_for_collection_before_fading() {
+        for (max, tier, reason) in [(32, 1, "casino reward"), (8, 4, "banned from the casino")] {
+            let mut r = Rig::new(500);
+            r.s().max_winnings = max;
+            r.frame(0.1);
+            r.frame(0.1);
+            r.host.stack(T, &cards("Ah 9c Kd 7s"));
+            r.press(BlackjackInput::Deal);
+            assert_eq!(r.chips(), 508);
+            assert_eq!(r.s().tier_exit.unwrap().1, tier);
+            assert_eq!(r.app.world().resource::<BlackjackStats>().banned, u32::from(tier == 4));
+            assert!(r.app.world().resource::<BlackjackNet>().at.is_none());
+            assert!(r.s().leaving.is_none());
+            // Even if the frame that starts the sweep is late, let it finish.
+            r.wait(8);
+            r.press(BlackjackInput::Deal);
+            assert!(r.s().discard.is_some());
+            assert!(r.s().leaving.is_none());
+            assert_eq!(r.s().table.rounds, 1);
+            r.frame(2.0);
+            assert_eq!(r.s().leaving.unwrap().1, reason);
+        }
     }
 
     #[test]

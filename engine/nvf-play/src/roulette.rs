@@ -6,8 +6,8 @@
 //! the bet there back, Increase and Decrease Bet change the current bet; Finish Bet spins
 //! the wheel: the chips staked are taken, the ball comes to rest in a pocket, winning bets
 //! are paid (`fnv_game::roulette::Table`), the net goes to the player's earnings at the
-//! casino and its winnings level (`fnv_game::casino::add_earnings`). At the casino's max
-//! winnings the player is banned: the menu closes after the spin.
+//! casino and its winnings level (`fnv_game::casino::settle_round`). The menu closes after
+//! showing a new reward or ban.
 //!
 //! The first time the menu opens the help message `HelpRoulette` comes up over it, as
 //! lockpicking's (`crate::lockpick::help`).
@@ -26,7 +26,7 @@
 //! Test aid `NVF_PLAY_TEST_ROULETTE=<seconds>:<step>[,…]`: `chips:<n>[:<casino hex>]` gives
 //! the player that many of the casino's chips (The Tops' when left out), `open[:<casino
 //! hex>]` as if the table's script asked (min 1, max 200), `seed:<n>` (before `open`),
-//! `bet:<n>` sets the current bet, `at:<point>` moves the marker to a bet point (`D12`,
+//! `bet:<n>` sets the current bet, `up`/`down` step it, `at:<point>` moves the marker to a bet point (`D12`,
 //! `S08` …, roulette.md §3), `place`, `remove`, `pocket:<n>` makes the next spin's pocket
 //! (37 for 00), `spin`, `help` closes the help message, `exit` leaves. At exit, when the
 //! menu was asked for: "roulette summary: …".
@@ -105,8 +105,9 @@ pub enum Phase {
     /// ball comes to rest in.
     Spinning { since: f32, clip: u8, pocket: u8 },
     /// The bets are paid; the result shows until `until` (aid seconds); the spin's start,
-    /// sequence and pocket kept, its end held on the screen.
-    Paid { until: f32, since: f32, clip: u8, pocket: u8 },
+    /// sequence and pocket kept, its end held on the screen. A new reward tier
+    /// (including a ban) closes the menu only after that hold.
+    Paid { until: f32, since: f32, clip: u8, pocket: u8, tier: Option<i32> },
 }
 
 pub struct Session {
@@ -122,7 +123,7 @@ pub struct Session {
     /// The bet point the marker stands on.
     pub cursor: String,
     pub phase: Phase,
-    /// The chips the player carries (less nothing: bets are taken as the wheel spins).
+    /// Balance shown until settlement, including chips reserved for this spin.
     pub chips: u32,
     pub earnings: i64,
     /// The status lines at the top left (roulette.md §5).
@@ -135,9 +136,6 @@ pub struct Session {
     /// The test aid's pocket for the next spin.
     forced: Option<u8>,
     rng: ChaCha8Rng,
-    /// The player's Luck tilt, read as the menu opens (`fnv_game::casino::luck_tilt`,
-    /// casino-luck.md §4).
-    luck_tilt: f64,
     /// The table in the world the menu is at ([`world_table`]): the menu's table and
     /// camera stand where it does, the room around it the backdrop (nvforever
     /// `roulette_view.rs`).
@@ -148,16 +146,6 @@ impl Session {
     /// Whether the current bet can go where the marker is.
     pub fn can_place(&self) -> bool {
         self.phase == Phase::Betting && self.table.can_place(&self.cursor, self.bet, self.chips).is_ok()
-    }
-
-    /// The chips not on the table: while betting the bets are not taken yet; once the
-    /// wheel turns they have left the inventory.
-    pub fn free_chips(&self) -> u32 {
-        if self.phase == Phase::Betting {
-            self.chips.saturating_sub(self.table.total())
-        } else {
-            self.chips
-        }
     }
 
     /// The "Bet:" and "Payout:" lines for the bet point under the marker.
@@ -236,6 +224,8 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
                     AidStep::Chips(num("n", n)? as u32, casino)
                 }
                 "seed" => AidStep::Seed(num("n", arg)?),
+                "up" => AidStep::Input(RouletteInput::Increase),
+                "down" => AidStep::Input(RouletteInput::Decrease),
                 "bet" => AidStep::Input(RouletteInput::Bet(num("n", arg)? as u32)),
                 "at" if rules::spot(arg).is_some() => AidStep::Input(RouletteInput::At(arg.trim().to_ascii_uppercase())),
                 "at" => return Err(format!("{what:?}: no bet point {arg:?}")),
@@ -246,7 +236,7 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
                 "spin" => AidStep::Input(RouletteInput::Spin),
                 "help" => AidStep::Input(RouletteInput::CloseHelp),
                 "exit" => AidStep::Input(RouletteInput::Exit),
-                _ => return Err(format!("{what:?}: expected open, chips:, seed:, bet:, at:, place, remove, pocket:, spin, help or exit")),
+                _ => return Err(format!("{what:?}: expected open, chips:, seed:, bet:, up, down, at:, place, remove, pocket:, spin, help or exit")),
             };
             Ok((t, step))
         })
@@ -382,7 +372,10 @@ fn open(
     // A script's SetCasinoChip first (`fnv_game::casino::chip`).
     let def_chip = casino::chip(&rt.game, asked.casino);
     let chips = def_chip.map_or(0, |c| carried(&sim, c));
-    if let Err(why) = casino::opening(&rt.game, asked.casino, chips, max) {
+    let table = Table::new(asked.min_bet, asked.max_bet);
+    let refusal = casino::opening(&rt.game, asked.casino, chips, max).err()
+        .or((chips < table.min_bet).then_some(casino::Closed::NoChips));
+    if let Some(why) = refusal {
         stats.refused += 1;
         let line = casino::closed_line(why, &def.name);
         info!("roulette: {} {} refused ({why:?}, {chips} chips): on screen: {line:?}", asked.casino, def.name);
@@ -393,7 +386,6 @@ fn open(
     }
     let Some(chip) = def_chip else { return };
     stats.opened += 1;
-    let table = Table::new(asked.min_bet, asked.max_bet);
     let earnings = rt.game.player.casino_earnings.get(&asked.casino).copied().unwrap_or(0);
     rt.game.open_menu(MENU_ROULETTE);
     let help = rules::first_help(&mut rt.game).map(|(title, text)| Help::new(&rt.game, title, &text, &bindings));
@@ -406,9 +398,9 @@ fn open(
         def.roulette_model.as_deref().unwrap_or("(none)"),
         if help.is_some() { "; help message shown (first use)" } else { "" }
     );
-    let bet = table.clamp_bet(5);
-    let luck_tilt = crate::script::with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck_tilt(&mut rt.game));
-    info!("roulette: Luck tilt {luck_tilt:+.2} (casino-luck.md)");
+    let bet = table.min_bet;
+    let luck = crate::script::with_world(rt, &mut sim, |rt| casino::player_luck(&mut rt.game));
+    info!("roulette: Luck {luck}");
     let table_ref = world_table(&sim, play.as_deref(), asked.table, def.roulette_model.as_deref(), "roulette");
     match table_ref {
         Some(t) => info!("roulette: at the table {t} in the world (asked by {:?})", asked.table),
@@ -432,7 +424,6 @@ fn open(
         banned: false,
         forced: None,
         rng: ChaCha8Rng::seed_from_u64(seed(&aid, asked.casino, now)),
-        luck_tilt,
         table_ref,
     });
     next.set(PlayState::Menu);
@@ -541,6 +532,9 @@ fn keys(keys: crate::pad::ActionButtons<KeyCode>, mouse: crate::pad::ActionButto
     let keys = keys.snapshot();
     let mouse = mouse.snapshot();
     let Some(s) = screen.0.as_ref() else { return };
+    if s.phase != Phase::Betting {
+        return;
+    }
     if s.help.is_some() {
         if keys.any_just_pressed([KeyCode::KeyE, KeyCode::Escape, KeyCode::Tab, KeyCode::Enter]) {
             out.write(RouletteInput::CloseHelp);
@@ -567,13 +561,16 @@ fn keys(keys: crate::pad::ActionButtons<KeyCode>, mouse: crate::pad::ActionButto
             out.write(i);
         }
     }
-    // A click on the felt places the bet there; the mouse wheel changes the bet [design].
-    let on_button = over_button.iter().any(|i| *i != PointerState::None);
-    if mouse.just_pressed(MouseButton::Left) && !on_button && pointer.point.is_some() {
-        out.write(RouletteInput::Place);
+    // A mouse click targets the pointer, even if the keyboard moved the marker since.
+    let Some(point) = &pointer.point else { return };
+    if over_button.iter().any(|i| *i != PointerState::None) {
+        return;
     }
-    if mouse.just_pressed(MouseButton::Right) && !on_button && pointer.point.is_some() {
-        out.write(RouletteInput::Remove);
+    for (button, cmd) in [(MouseButton::Left, RouletteInput::Place), (MouseButton::Right, RouletteInput::Remove)] {
+        if mouse.just_pressed(button) {
+            out.write(RouletteInput::At(point.clone()));
+            out.write(cmd);
+        }
     }
 }
 
@@ -612,7 +609,7 @@ fn refusal_line(r: Refusal) -> &'static str {
     // [hypothesis: the original's words are not in the plugins; these are NVForever's],
     // in the chosen language (`lang/*.toml`, #3146)
     match r {
-        Refusal::NoSpot => tr("No bet can go there."),
+        Refusal::NoSpot | Refusal::Occupied => tr("No bet can go there."),
         Refusal::Chips => tr("You do not have enough chips."),
         Refusal::Limit => tr("That is over the table's limit."),
         Refusal::NoBet => tr("There is no bet there."),
@@ -626,8 +623,11 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
     let mut play = |sound| {
         sounds.write(PlaySound { sound, at: None });
     };
+    let Some(s) = screen.0.as_mut().filter(|s| s.phase == Phase::Betting) else {
+        input.clear();
+        return;
+    };
     for cmd in input.read() {
-        let Some(s) = screen.0.as_mut() else { return };
         match cmd.clone() {
             RouletteInput::CloseHelp => {
                 if s.help.take().is_some() {
@@ -636,37 +636,40 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
             }
             _ if s.help.is_some() => {}
             RouletteInput::Exit => {
-                if s.phase == Phase::Betting {
-                    info!("roulette: closed (the player left; {} chips on the table taken back)", s.table.total());
-                    next.set(PlayState::Playing);
-                }
+                info!("roulette: closed (the player left; {} chips on the table taken back)", s.table.total());
+                next.set(PlayState::Playing);
+                break;
             }
             RouletteInput::Pocket(p) => s.forced = Some(p),
-            _ if s.phase != Phase::Betting => {}
             RouletteInput::At(p) => {
-                if rules::spot(&p).is_some() && s.cursor != p {
-                    s.cursor = p;
+                if let Some(spot) = rules::spot(&p) {
+                    s.cursor = spot.point;
+                    s.status = None;
                 }
             }
             RouletteInput::Step(dx, dy) => {
                 if let Some(p) = rules::neighbour(&s.cursor, dx, dy) {
                     s.cursor = p;
+                    s.status = None;
                 }
             }
-            RouletteInput::Bet(b) => s.bet = s.table.clamp_bet(b),
+            RouletteInput::Bet(b) => s.bet = s.table.clamp_bet(b, s.chips),
             RouletteInput::Increase | RouletteInput::Decrease => {
                 let up = *cmd == RouletteInput::Increase;
-                let b = s.table.step_bet(s.bet, up);
+                let b = s.table.step_bet(s.bet, up, s.chips);
                 if b != s.bet {
                     s.bet = b;
-                    play(if up { sounds::INCREASE } else { sounds::DECREASE });
+                    s.status = None;
+                    play(sounds::VALID);
                 }
             }
-            RouletteInput::Place => match s.table.place(&s.cursor.clone(), s.bet, s.chips) {
+            RouletteInput::Place => match s.table.place(&s.cursor, s.bet, s.chips) {
                 Ok(on) => {
                     stats.placed += 1;
                     info!("roulette: {} on {} ({}): {on} there, {} on the table", s.bet, s.cursor, rules::spot(&s.cursor).map(|x| x.label()).unwrap_or_default(), s.table.total());
-                    play(sounds::VALID);
+                    s.bet = s.table.clamp_bet(s.bet, s.chips);
+                    s.status = None;
+                    play(sounds::INCREASE);
                 }
                 Err(r) => {
                     stats.refused_bets += 1;
@@ -675,9 +678,10 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
                     play(sounds::INVALID);
                 }
             },
-            RouletteInput::Remove => match s.table.remove(&s.cursor.clone()) {
+            RouletteInput::Remove => match s.table.remove(&s.cursor) {
                 Ok(back) => {
                     info!("roulette: the bet on {} taken back ({back}), {} on the table", s.cursor, s.table.total());
+                    s.status = None;
                     play(sounds::DECREASE);
                 }
                 Err(_) => play(sounds::INVALID),
@@ -694,21 +698,23 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
                     warn!("roulette: the stake of {staked} chips not taken: {e:?}");
                     continue;
                 }
-                let pocket = s.forced.take().unwrap_or_else(|| rules::spin_with_luck(&mut s.rng, &s.table, s.luck_tilt));
                 let clip = (rand_core::RngCore::next_u32(&mut s.rng) % 3 + 1) as u8;
-                s.chips = s.chips.saturating_sub(staked);
+                let pocket = s.forced.take().unwrap_or_else(|| rules::spin(&mut s.rng));
                 s.status = None;
                 s.phase = Phase::Spinning { since: now, clip, pocket };
                 stats.spins += 1;
                 info!("roulette: spin (Spin_{clip}): {staked} chips on {} bets; the ball will stop in {}", s.table.bets.len(), rules::pocket_name(pocket));
                 play(sounds::SPIN);
+                break;
             }
         }
     }
+    // Ignore further commands queued in the same frame as Spin or Exit.
+    input.clear();
 }
 
 /// The spin's end: the bets paid, the earnings counted; the result shown, then the next
-/// bets (or, banned, the menu closes).
+/// bets (or a return to the world for a newly earned reward or ban).
 #[allow(clippy::too_many_arguments)]
 fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<NextState<PlayState>>, mut sim: ResMut<SimState>, script: Option<ResMut<ScriptState>>, mut stats: ResMut<RouletteStats>, mut sounds: MessageWriter<PlaySound>) {
     let Some(s) = screen.0.as_mut() else { return };
@@ -722,21 +728,25 @@ fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<Next
                 if let Err(e) = sim.world.add_item(FormId::PLAYER_REF, s.chip, back as i32) {
                     warn!("roulette: winnings of {back} chips not given: {e:?}");
                 }
+            }
+            if net > 0 {
                 sounds.write(PlaySound { sound: sounds::WIN, at: None });
             }
             s.chips = carried(&sim, s.chip);
+            s.bet = s.table.min_bet;
             if net >= 0 {
                 stats.won += net as u64;
             } else {
                 stats.lost += (-net) as u64;
             }
+            let mut tier = None;
             if let Some(rt) = script.and_then(|x| x.into_inner().rt.as_mut()) {
-                s.earnings = casino::add_earnings(&mut rt.game, s.casino, net, s.max_winnings);
+                (s.earnings, tier) = casino::settle_round(&mut rt.game, s.casino, net, s.max_winnings);
                 rt.game.count_stat(fnv_game::misc_stats::ROULETTE_GAMES_PLAYED, 1.0);
-                if casino::winnings_level(s.earnings, s.max_winnings) >= 4 {
-                    s.banned = true;
-                    stats.bans += 1;
-                }
+            }
+            s.banned = tier == Some(4);
+            if s.banned {
+                stats.bans += 1;
             }
             let name = format!("{} {}", rules::pocket_name(pocket), rules::colour(pocket).name());
             let result = match net {
@@ -757,20 +767,23 @@ fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<Next
             let shown = format!("{} {}", rules::pocket_name(pocket), tr(rules::colour(pocket).name()));
             s.status = Some([shown, if s.banned { trf("{result} You have been banned from {casino}.", &[("result", &result), ("casino", &s.casino_name)]) } else { result }]);
             s.last = Some(pocket);
-            s.phase = Phase::Paid { until: now + RESULT_SECONDS, since, clip, pocket };
+            s.phase = Phase::Paid { until: now + RESULT_SECONDS, since, clip, pocket, tier };
         }
-        Phase::Paid { until, .. } if now >= until => {
-            if s.banned {
-                info!("roulette: closed (banned at {})", s.casino_name);
-                next.set(PlayState::Playing);
+        Phase::Paid { until, tier, .. } if now >= until => {
+            if let Some(level) = tier {
+                if s.banned {
+                    info!("roulette: closed (banned at {})", s.casino_name);
+                } else {
+                    info!("roulette: closed (reward level {level} at {})", s.casino_name);
+                }
+            } else if s.chips < s.table.min_bet {
+                info!("roulette: closed (insufficient chips for minimum bet)");
+            } else {
+                s.phase = Phase::Betting;
+                s.status = None;
                 return;
             }
-            s.phase = Phase::Betting;
-            s.bet = s.table.clamp_bet(s.bet.min(s.chips.max(1)));
-            if s.chips == 0 {
-                info!("roulette: closed (no chips left)");
-                next.set(PlayState::Playing);
-            }
+            next.set(PlayState::Playing);
         }
         _ => {}
     }
@@ -799,7 +812,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<RouletteStats>) {
 }
 
 /// [design, #2403] Synthetic logical/ineffective states for detector regressions.
-#[cfg(feature = "report-test-support")]
+#[cfg(any(test, feature = "report-test-support"))]
 #[doc(hidden)]
 pub fn report_progress_fixture(step: usize) -> RouletteScreen {
     let mut table = Table::default();
@@ -824,7 +837,6 @@ pub fn report_progress_fixture(step: usize) -> RouletteScreen {
         banned: false,
         forced: None,
         rng: ChaCha8Rng::seed_from_u64(step as u64),
-        luck_tilt: 0.0,
         table_ref: None,
     }))
 }
@@ -844,9 +856,39 @@ mod tests {
         assert_eq!(s[5], (6.0, AidStep::Input(RouletteInput::Pocket(37))));
         assert_eq!(s[8], (9.0, AidStep::Open(0x0014_0521)));
         assert_eq!(s[9], (10.0, AidStep::Chips(9, 0x0014_0521)));
+        assert_eq!(parse_aid("1:up,2:down").unwrap(), vec![(1.0, AidStep::Input(RouletteInput::Increase)), (2.0, AidStep::Input(RouletteInput::Decrease))]);
         assert!(parse_aid("1:at:Z9").is_err());
         assert!(parse_aid("1:pocket:38").is_err());
         assert!(parse_aid("1:deal").is_err());
+    }
+
+    #[test]
+    fn a_reward_waits_for_the_result_and_discards_pending_input() {
+        let play = crate::script_draw::tests::play_over(&[]);
+        let mut screen = report_progress_fixture(0);
+        let s = screen.0.as_mut().unwrap();
+        s.table = Table::new(1, 200);
+        s.phase = Phase::Paid { until: RESULT_SECONDS, since: -SPIN_SECONDS, clip: 1, pocket: 0, tier: Some(1) };
+        let mut app = App::new();
+        app.insert_resource(screen)
+            .insert_resource(SimState::new_with_mod_roots(play.lo, play.schema, play.index, &[]))
+            .init_resource::<Time>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<RouletteStats>()
+            .init_resource::<NextState<PlayState>>()
+            .add_message::<RouletteInput>()
+            .add_message::<PlaySound>()
+            .add_systems(Update, (apply, step).chain());
+        app.world_mut().write_message(RouletteInput::Exit);
+        app.world_mut().write_message(RouletteInput::Pocket(17));
+        app.update();
+        assert!(matches!(app.world().resource::<NextState<PlayState>>(), NextState::Unchanged));
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(RESULT_SECONDS));
+        app.world_mut().write_message(RouletteInput::Place);
+        app.update();
+        assert!(matches!(app.world().resource::<NextState<PlayState>>(), NextState::Pending(PlayState::Playing)));
+        let s = app.world().resource::<RouletteScreen>().0.as_ref().unwrap();
+        assert!(!s.banned && s.table.bets.is_empty() && s.forced.is_none());
     }
 
     #[test]

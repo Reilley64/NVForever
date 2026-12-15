@@ -176,8 +176,8 @@ pub fn apply_step(t: &mut Table, step: &Step) -> Result<Vec<Event>, Refusal> {
 }
 
 impl Shared {
-    pub fn new(rules: Rules, casino: u32, decks: u32, share: f32, mut rng: ChaCha8Rng) -> Shared {
-        let shoe = Shoe::new(decks, share, &mut rng);
+    pub fn new(rules: Rules, casino: u32, decks: u32, share: f32, rng: ChaCha8Rng) -> Shared {
+        let shoe = Shoe::new(decks, share);
         Shared { casino, rules, shoe, rng, phase: Phase::Betting, round: 0, dealer: Vec::new(), hole_shown: false, seats: Vec::new(), dirty: true }
     }
 
@@ -268,7 +268,7 @@ impl Shared {
         }
         let shuffled = self.shoe.due();
         if shuffled {
-            self.shoe.shuffle(&mut self.rng);
+            self.shoe.shuffle();
         }
         self.round += 1;
         self.phase = Phase::Playing;
@@ -473,6 +473,7 @@ mod tests {
         assert_eq!(t.seat(1, 50, 20), Err(Refusal::Chips));
         assert_eq!(t.seat(9, 10, 100), Err(Refusal::NotNow), "not at the table");
         t.arrive(2, 100, 0.0).unwrap();
+        t.stack(&cards("10h 9c 6d 7s 8h 5c"));
         t.deal(1, 100, 0.0).unwrap();
         assert_eq!(t.seat(2, 10, 100), Err(Refusal::NotNow), "no sitting down mid-hand");
     }
@@ -511,6 +512,7 @@ mod tests {
         t.act(1, Action::Stay, 295, 2.0).unwrap();
         assert_eq!(t.phase, Phase::Over);
         assert_eq!(t.seat_of(2).unwrap().mode, Mode::Watching);
+        t.stack(&cards("10h 9c 6d 7s 8h 5c 9d 8s"));
         t.deal(2, 200, 3.0).unwrap();
         assert_eq!(t.seat_of(2).unwrap().mode, Mode::Playing, "dealt in at the next hand on its own");
         assert_eq!(t.round, 2);
@@ -552,15 +554,27 @@ mod tests {
         assert_eq!(t.phase, Phase::Over);
         assert_eq!(t.dealer, cards("8h 9c"), "no draw");
         assert_eq!(outcome(&t, 0), vec![(Outcome::Bust, 0)]);
-        assert_eq!(outcome(&t, 1), vec![(Outcome::Surrendered, 3)]);
+        assert_eq!(outcome(&t, 1), vec![(Outcome::Surrendered, 2)]);
         // A lone natural settles at the deal.
         let mut t = table();
         t.arrive(0, 100, 0.0).unwrap();
         t.stack(&cards("Ah 9c Kd 7s"));
         t.deal(0, 100, 0.0).unwrap();
         assert_eq!(t.phase, Phase::Over, "nobody has a choice to make");
-        assert_eq!(outcome(&t, 0), vec![(Outcome::Blackjack, 12)]);
-        assert_eq!(t.seat_of(0).unwrap().chips, 95 + 12);
+        assert_eq!(outcome(&t, 0), vec![(Outcome::Blackjack, 13)]);
+        assert_eq!(t.seat_of(0).unwrap().chips, 95 + 13);
+    }
+
+    #[test]
+    fn dealer_blackjack_settles_all_seats_on_the_deal_and_replays() {
+        let mut t = two("Ah 8c Ad Ks 8d Qh", "");
+        t.deal(0, 500, 0.0).unwrap();
+        assert_eq!(t.phase, Phase::Over);
+        assert_eq!(outcome(&t, 0), vec![(Outcome::Push, 5)]);
+        assert_eq!(outcome(&t, 1), vec![(Outcome::Lose, 0)]);
+        for seat in t.view().seats {
+            assert_eq!(seat.table(t.rules).hands, t.seat_of(seat.player).unwrap().table.hands);
+        }
     }
 
     #[test]
@@ -704,6 +718,7 @@ mod tests {
         t.act(0, Action::Stay, 495, 1.0).unwrap();
         t.act(1, Action::Stay, 295, 1.0).unwrap();
         assert_eq!(t.seat_of(0).unwrap().log.len(), 3, "deal, stay, settle");
+        t.stack(&cards("10h 9c 8h 7s 6d 5c"));
         t.deal(0, 520, 2.0).unwrap();
         assert_eq!(t.seat_of(0).unwrap().log.len(), 1, "a new round's log starts again");
         assert_eq!(t.round, 2);
@@ -735,7 +750,7 @@ mod tests {
 
     #[test]
     fn a_shuffle_is_told_with_the_deal() {
-        let mut t = Shared::new(Rules { min_bet: 1, max_bet: 10, payout: 1.5, stay_soft17: false }, 1, 1, 0.1, ChaCha8Rng::seed_from_u64(2));
+        let mut t = Shared::new(Rules { min_bet: 1, max_bet: 10, payout: 1.5, stay_soft17: false }, 1, 1, 0.5, ChaCha8Rng::seed_from_u64(2));
         t.arrive(0, 1000, 0.0).unwrap();
         let mut told = 0;
         for _ in 0..30 {

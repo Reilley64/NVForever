@@ -1,16 +1,10 @@
 # Luck at the casino games (blackjack, roulette, slots)
 
-How the player's Luck bears on the Strip's casino games (#6600). Rules: `fnv_game::casino`
-(`luck_tilt`, `luck_redraws`), `fnv_game::roulette::spin_with_luck`,
-`fnv_game::slots::spin_with_luck`, `fnv_game::blackjack::Table::luck_tilt`; the menus read
-the player's Luck as they open (nvf-play `roulette.rs`, `slots.rs`, `blackjack.rs`).
-The games themselves: [blackjack.md](blackjack.md), [roulette.md](roulette.md),
-[slots.md](slots.md).
-
-Sources: FalloutNV.esm and the nine other base masters (the CSNO records, GMSTs, LSCR, MESG,
-AVIF and script records, read with `fnvtool esm decode`, `fnvtool esm inventory`,
-`fnvtool script decompile` and a plain search of their text), the GECK wiki (owner's
-export). Nothing here comes from the executable.
+This fork uses separate rules for [blackjack](blackjack.md),
+[roulette](roulette.md) and [slots](slots.md). The original data below explains
+why the previous implementation could not determine the odds. Sections 3–6
+describe the fork's comparison with the PC decompilation (revision 2b07cb3e),
+not upstream clean-room findings.
 
 ## 1. What the data says
 
@@ -48,70 +42,39 @@ export). Nothing here comes from the executable.
 - **The GECK wiki** export has no page on Luck and no casino page mentions it
   [observed: a search of the owner's export, 2026-12-09].
 
-So the data settles **that** Luck counts and that the effect is slight; **how** and **how
-much** are not in the data files [hypothesis from here on, until the observer check of §7].
+The records do not specify the probability or the rules for selecting an outcome.
 
-## 2. Before #6600
+## 2. Previous implementation
 
-The games drew from the generator alone: an even shoe, an even wheel, even reels [observed:
-code on main at b80afca31]. Luck had no effect, against §1.
+The upstream experiment shared a probability of redrawing an unfavourable
+outcome across the three games. Its production coefficient was zero. Simply
+increasing that number would not reproduce any of the three paths below.
 
-## 3. The tilt
+## 3. Current Luck
 
-- One number per Luck, the **tilt**: (Luck − 5) × the step, Luck held to 1-10 (the range
-  the game calculates S.P.E.C.I.A.L. with [documented: GECK wiki GetThresholdedActorValue]).
-- **The step is 0 until the observer check answers** (§7): Luck is read and logged as each
-  menu opens, and nothing is tilted. The owner's ruling (2026-12-11, PR #7089): how much
-  Luck tilts the games is a value for the original to answer, so none is shipped until
-  observer check 6600 measures it (`fnv_game::casino::LUCK_TILT_PER_POINT`). The figures in
-  §4-§6 are the mechanism's tests, with a step of 0.02 made up for them (Luck 10: +0.10,
-  Luck 1: −0.08), not the game's.
-- A positive tilt is the chance that an outcome **against** the player is drawn once more;
-  a negative tilt the chance that one **for** the player is. The second draw stands, good
-  or bad [design].
-- Luck 5 plays exactly as before: the generator is not even rolled for the tilt, so every
-  seeded test and smoke run at Luck 5 is unchanged [design].
-- The current Luck counts (drugs, apparel and perks that raise it too), read as the menu
-  opens; the menu stops the game, so it cannot change during play [hypothesis].
-- The test aids' forced outcomes (`NVF_PLAY_TEST_*`: stacked cards, a forced pocket, a
-  forced line) are never drawn again.
+[observed] The menus sample integer Luck (actor value 11) on opening.
+The fork uses the current value with modifiers, bounded to 1–10. An unavailable
+value defaults to 5. Deterministic test aids can still force outcomes.
 
 ## 4. Roulette
 
-A pocket that loses the player chips over all the bets on the table (net below 0) is spun
-once more with a positive tilt's chance; one that wins chips (net above 0) with a negative
-tilt's. A spin that breaks even is kept. Red alone (18 in 38, 47.4% straight) wins about
-49.9% at Luck 10 and 45.4% at Luck 1 (`fnv_game::roulette` test
-`luck_tilts_the_wheel_slightly`, the tests' made-up step) [design].
+[observed: RouletteMenu::SpinWheel and DoIdle] Luck affects neither the random
+pocket nor normal settlement. The original records flags relative to Luck 5
+after drawing a pocket. They are not instructions to reroll a losing spin.
 
 ## 5. Slots
 
-A line that pays nothing is spun once more with a positive tilt's chance, a paying one with
-a negative tilt's. With the shipped reels (each symbol 1 in 7) a paying line comes 16.0% of
-spins straight, 17.4% at Luck 10, 15.0% at Luck 1 (`fnv_game::slots` test
-`luck_tilts_the_reels_slightly`, the tests' made-up step) [design].
+[observed: SlotMachineMenu::AdjustReels and InterpretSpin] The gate compares
+a draw from 0 through 99 plus ten times the distance from Luck 5 with 100.
+Only a value strictly above 100 triggers adjustment. An adjustment may improve
+or spoil the result. It is not a guaranteed win. Reclassify the final reels
+before paying the player.
 
 ## 6. Blackjack
 
-The cards come from the casino's shoe, and a Luck redraw keeps the shoe whole: the card
-just drawn goes back among the cards not yet dealt at a random place and the next one is
-taken in its stead (`Shoe::draw_again`) [design].
-
-- With a positive tilt, a card that would bust one of the player's hands (a hit, a double,
-  a split's second card) is drawn again with the tilt's chance.
-- With a negative tilt, a card that would bust the dealer is drawn again with the tilt's
-  chance.
-- Nothing else changes: the deal, naturals, the dealer's rule and the payout are the
-  casino's (blackjack.md §3). Over 60,000 rounds of hit-under-17 the player's return rises
-  with Luck by under 6 chips in 100 from Luck 5 to 10 (`fnv_game::blackjack` test
-  `luck_tilts_the_shoe_slightly`) [design].
-- A shared (co-op) table plays straight: one dealer deals for every seat [design].
-
-## 7. Open
-
-- How the original applies Luck, and how much: observer check
-  [6600-luck-at-the-casino-games](../handoff/observer-checks/6600-luck-at-the-casino-games.md)
-  measures win rates at Luck 1 and Luck 10 for each game. Until then the step is 0 (§3).
-  When it answers, set the step from it and replace §3-§6
-  with what it measured, or, if Luck shows no effect there, keep §3-§6 as a design choice
-  following the loading screen's words and say so here.
+[observed: BlackJackMenu::DealHand, DealCard and DoClick] For eligible draws,
+Luck above 5 favours the player and Luck below 5 favours the dealer. The number
+of candidates is the distance from 5, so Luck 6 has only one candidate while
+Luck 10 has five. Samples can repeat. The choice depends on the hand total.
+The first card on each side and replacement cards immediately after splitting
+do not use that selection. Shared multiplayer tables keep a neutral dealer.
