@@ -284,6 +284,10 @@ the running total. The compact display counts only landed, visible cards. The
 camera, hands, chips and sounds follow the existing deal and settlement events,
 not another simulation. The casino's ambient sound and music continue.
 
+If you sit down before activating the table, the camera, hands, cards and chips
+follow your stool. The dealer stays behind the chip tray. Closing the game
+returns you to the same stool. Standing players still use the default table view.
+
 The renderer poses the equipped Courier and uses temporary dressed figures for
 supported dealers and eligible nearby gamblers. They have no AI, inventory, bets
 or cards. Missing outfits or compatible idles can leave a seat empty. Base-game
