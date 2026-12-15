@@ -1008,6 +1008,7 @@ pub const SECTIONS: &[Section] = &[
         "Menus",
         "Terminals and Minigames",
         &[
+            "tweak-immersive-blackjack",
             "tweak-blackjack-total",
             "tweak-grey-read-notes",
             "tweak-minigames-timescale",

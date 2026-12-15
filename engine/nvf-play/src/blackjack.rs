@@ -31,10 +31,14 @@
 //! does), `stack:<card>-<card>-…` (the next cards out of the shoe, e.g. `Ah-9c-Kd-7s`),
 //! `bet:<n>`, `join` (at a shared table), `deal`, `hit`, `stay`, `double`, `split`, `switch`, `surrender`, `up`,
 //! `down`, `max`, `help` (closes the help box), `auto` (rounds play by themselves: deal,
-//! hit under 17, stay), `exit`. At exit, when the menu was asked for: "blackjack
+//! hit under 17, stay), `exit`. Immersive camera: `first`, `third`, `mine`, `dealer`,
+//! `normal` (release inspection). At exit, when the menu was asked for: "blackjack
 //! summary: …".
 
+pub mod presentation;
 pub mod screen;
+
+use presentation::Presentation;
 
 use crate::coop_tables::blackjack::{BlackjackNet, Intent, Why};
 use crate::coop_tables::Tables;
@@ -227,6 +231,10 @@ impl Session {
         self.coop.as_ref().is_some_and(|c| c.view.is_some() && !c.hand_on()) && self.table.phase != Phase::Playing
     }
 
+    fn short_chips(&self) -> String {
+        trf("You don't have enough {chip}s.", &[("chip", &self.chip_name)])
+    }
+
     pub fn betting(&self) -> bool {
         self.table.phase != Phase::Playing
     }
@@ -384,6 +392,8 @@ struct BlackjackAid {
     seed: Option<u64>,
     /// Cards stacked before the menu opened, for its first deal.
     stack: Vec<Card>,
+    camera: Option<bool>,
+    focus: i8,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -394,6 +404,8 @@ enum AidStep {
     Open(BlackjackRequest),
     Stack(Vec<Card>),
     Auto,
+    Camera(bool),
+    Focus(i8),
     Input(BlackjackInput),
 }
 
@@ -407,7 +419,7 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
         .map(|(t, what)| {
             let (op, arg) = what.split_once(':').unwrap_or((what, ""));
             let parts: Vec<&str> = arg.split(':').collect();
-            let bad = || format!("{what:?}: expected seed:<n>, chips:<casino>:<n>, earnings:<casino>:<n>, open:<casino>[:<min>:<max>], stack:<cards>, bet:<n>, join, deal, hit, stay, double, split, switch, surrender, up, down, max, help, auto or exit");
+            let bad = || format!("{what:?}: expected seed:<n>, chips:<casino>:<n>, earnings:<casino>:<n>, open:<casino>[:<min>:<max>], stack:<cards>, bet:<n>, join, deal, hit, stay, double, split, switch, surrender, up, down, max, help, auto, first, third, mine, dealer, normal or exit");
             let num = |s: Option<&&str>| s.and_then(|s| s.trim().parse::<i64>().ok()).ok_or_else(bad);
             let step = match op {
                 "seed" => AidStep::Seed(num(parts.first())? as u64),
@@ -433,6 +445,11 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
                 "max" => AidStep::Input(BlackjackInput::MaxBet),
                 "help" => AidStep::Input(BlackjackInput::CloseHelp),
                 "auto" => AidStep::Auto,
+                "first" => AidStep::Camera(false),
+                "third" => AidStep::Camera(true),
+                "mine" => AidStep::Focus(-1),
+                "dealer" => AidStep::Focus(1),
+                "normal" => AidStep::Focus(0),
                 "exit" => AidStep::Input(BlackjackInput::Exit),
                 _ => return Err(bad()),
             };
@@ -454,6 +471,7 @@ impl Plugin for BlackjackPlugin {
             Err(_) => Vec::new(),
         };
         app.init_resource::<BlackjackScreen>()
+            .init_resource::<Presentation>()
             .init_resource::<BlackjackNet>()
             .init_resource::<Tables>()
             .init_resource::<BlackjackStats>()
@@ -462,7 +480,7 @@ impl Plugin for BlackjackPlugin {
             .add_message::<BlackjackInput>()
             .add_systems(
                 Update,
-                (crate::coop_tables::blackjack::pump, run_aid, scripts_open, open, (keys, buttons, auto_play, follow, apply, step).chain().run_if(in_state(PlayState::Menu)), screen::draw, screen::fade)
+                (crate::coop_tables::blackjack::pump, run_aid, scripts_open, open, (keys, buttons, auto_play, follow, apply, step).chain().run_if(in_state(PlayState::Menu)), presentation::update, screen::draw, screen::fade)
                     .chain()
                     .after(crate::menu::open_menus)
                     .in_set(PlaySet::Ui),
@@ -533,6 +551,8 @@ fn run_aid(
                     s.auto = true;
                 }
             }
+            AidStep::Camera(third) => aid.camera = Some(third),
+            AidStep::Focus(focus) => aid.focus = focus,
             AidStep::Input(i) => {
                 input.write(i);
             }
@@ -820,6 +840,7 @@ fn apply(
     mut stats: ResMut<BlackjackStats>,
     mut sounds: MessageWriter<UiSound>,
     mut net: ResMut<BlackjackNet>,
+    mut view: Option<ResMut<Presentation>>,
 ) {
     let now = time.elapsed_secs();
     for &cmd in input.read() {
@@ -852,19 +873,18 @@ fn apply(
             s.paid = None;
         }
         let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
+        let before_bet = s.bet;
         match cmd {
             BlackjackInput::Bet { up } if s.betting() => {
-                let before = s.bet;
                 s.bet = s.table.step_bet(s.bet, up, s.chips);
-                if s.bet != before {
+                if s.bet != before_bet {
                     sounds.write(UiSound { menu: UiMenu::Blackjack, event: UiEvent::Value { up } });
                 }
             }
             BlackjackInput::MaxBet if s.betting() => {
-                let before = s.bet;
                 s.bet = s.table.max_bet(s.chips);
-                if s.bet != before {
-                    sounds.write(UiSound { menu: UiMenu::Blackjack, event: UiEvent::Value { up: s.bet > before } });
+                if s.bet != before_bet {
+                    sounds.write(UiSound { menu: UiMenu::Blackjack, event: UiEvent::Value { up: s.bet > before_bet } });
                 }
             }
             BlackjackInput::SetBet(b) if s.betting() => s.bet = s.table.clamp_bet(b, s.chips),
@@ -874,8 +894,14 @@ fn apply(
                 let chips = s.chips;
                 match s.table.deal(bet, chips) {
                     Ok(events) => dealt(s, events, bet, chips, now, &mut stats, rt, &mut sim),
-                    Err(Refusal::Chips) => s.status = Some(trf("You don't have enough {chip}s.", &[("chip", &s.chip_name)])),
-                    Err(e) => info!("blackjack: deal refused ({e:?})"),
+                    Err(Refusal::Chips) => {
+                        s.status = Some(s.short_chips());
+                        continue;
+                    }
+                    Err(e) => {
+                        info!("blackjack: deal refused ({e:?})");
+                        continue;
+                    }
                 }
             }
             BlackjackInput::Play(a) if !s.betting() => {
@@ -891,10 +917,31 @@ fn apply(
                         let t = now.max(s.busy_until);
                         schedule(s, events, t, &mut stats, rt, &mut sim);
                     }
-                    Err(e) => info!("blackjack: {} refused ({e:?})", a.name()),
+                    Err(e) => {
+                        info!("blackjack: {} refused ({e:?})", a.name());
+                        continue;
+                    }
                 }
             }
-            _ => {}
+            _ => continue,
+        }
+        if s.bet != before_bet || matches!(cmd, BlackjackInput::Deal | BlackjackInput::Play(_)) {
+            if let Some(v) = view.as_deref_mut().filter(|v| v.enabled) {
+                v.gesture = Some((now, cmd));
+                // Use the room's existing ambience and play only the gestures
+                // missing from the stock card and bet cues, on the same clock.
+                match cmd {
+                    BlackjackInput::Play(Action::Hit) => s.sounds.push((now + 0.29, UiEvent::FeltTap)),
+                    BlackjackInput::Deal | BlackjackInput::Play(Action::Double | Action::Split) => s.sounds.push((now + 0.25, UiEvent::Value { up: true })),
+                    _ => {}
+                }
+                if matches!(cmd, BlackjackInput::Deal | BlackjackInput::Play(_)) {
+                    s.align_payment();
+                    if let Some((at, _)) = s.paid {
+                        s.sounds.push((at + 0.30, UiEvent::ChipsSwept));
+                    }
+                }
+            }
         }
     }
 }
@@ -956,7 +1003,7 @@ fn coop_input(s: &mut Session, cmd: BlackjackInput, now: f32, net: &mut Blackjac
             s.paid = None;
             s.bet = s.table.clamp_bet(s.bet, s.chips);
             if s.chips < s.table.rules.min_bet {
-                s.status = Some(trf("You don't have enough {chip}s.", &[("chip", &s.chip_name)]));
+                s.status = Some(s.short_chips());
                 return;
             }
             net.ask(Intent::Seat { bet: s.bet, chips: s.chips });
@@ -1255,7 +1302,7 @@ fn ordinal(i: usize) -> String {
 }
 
 /// Timed sounds and lines; the end after a new reward or ban; leaving.
-fn step(time: AidTime, mut screen: ResMut<BlackjackScreen>, mut next: ResMut<NextState<PlayState>>, mut sounds: MessageWriter<UiSound>, mut flourish: MessageWriter<Flourish>) {
+fn step(time: AidTime, mut screen: ResMut<BlackjackScreen>, mut next: ResMut<NextState<PlayState>>, mut sounds: MessageWriter<UiSound>, mut flourish: MessageWriter<Flourish>, view: Option<Res<Presentation>>) {
     let Some(s) = screen.0.as_mut() else { return };
     let now = time.elapsed_secs();
     // Several due at once: one banner (they would lie over each other).
@@ -1268,7 +1315,8 @@ fn step(time: AidTime, mut screen: ResMut<BlackjackScreen>, mut next: ResMut<Nex
             true
         }
     });
-    if let Some(natural) = due {
+    // The immersive HUD gives the result once, below the cards, after the last landing.
+    if let Some(natural) = due.filter(|_| !view.is_some_and(|v| v.enabled)) {
         flourish.write(win_flourish(natural));
     }
     s.sounds.retain(|(t, e)| {
@@ -1402,6 +1450,8 @@ mod tests {
         assert_eq!(s[7].1, AidStep::Input(BlackjackInput::Play(Action::Hit)));
         assert_eq!(s[9].1, AidStep::Auto);
         assert_eq!(s[11].1, AidStep::Earnings(0x140521, -20));
+        let view = parse_aid("1:third,2:mine,3:dealer,4:normal,5:first").unwrap();
+        assert_eq!(view, [(1.0, AidStep::Camera(true)), (2.0, AidStep::Focus(-1)), (3.0, AidStep::Focus(1)), (4.0, AidStep::Focus(0)), (5.0, AidStep::Camera(false))]);
         assert!(parse_aid("1:fold").is_err());
         assert!(parse_aid("1:stack:Zz").is_err());
     }
@@ -1418,7 +1468,7 @@ mod tests {
         assert_eq!(win_flourish(false).text, "YOU WIN THE HAND");
     }
 
-    fn session() -> Session {
+    pub(super) fn session() -> Session {
         let rules = Rules { min_bet: 5, max_bet: 200, payout: 1.5, stay_soft17: true };
         Session {
             table_ref: None,
@@ -1611,6 +1661,26 @@ mod tests {
         fn labels(&mut self) -> Vec<&'static str> {
             self.s().buttons().iter().flatten().map(|b| b.0).collect()
         }
+    }
+
+    #[test]
+    fn only_an_accepted_solo_action_starts_a_gesture() {
+        let mut r = Rig::new(500);
+        r.s().coop = None;
+        r.s().table.hold_dealer = false;
+        r.s().table.stack(&cards("10h 9c 6d 7s 2c"));
+        r.app.insert_resource(Presentation { enabled: true, ..default() });
+        r.press(BlackjackInput::Deal);
+        let dealt = r.app.world().resource::<Presentation>().gesture;
+        assert_eq!(dealt, Some((0.1, BlackjackInput::Deal)));
+        assert!(r.s().sounds.iter().any(|(_, e)| matches!(e, UiEvent::Value { up: true })));
+        r.wait(4);
+        r.press(BlackjackInput::Play(Action::Split));
+        assert_eq!(r.app.world().resource::<Presentation>().gesture, dealt, "not a pair");
+        r.press(BlackjackInput::Play(Action::Hit));
+        assert!(matches!(r.app.world().resource::<Presentation>().gesture, Some((t, BlackjackInput::Play(Action::Hit))) if t > 4.0));
+        assert!(r.s().sounds.iter().any(|(_, e)| matches!(e, UiEvent::FeltTap)));
+        assert_eq!(r.chips(), 495);
     }
 
     #[test]
