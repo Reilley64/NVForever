@@ -133,8 +133,8 @@ fn assemble(
     let root = commands.spawn((Name::new("Blackjack people"), frame, Visibility::Inherited)).id();
     cast.table = Some((table, s.opened, root));
 
-    let mut seats = [None; 3];
-    let mut best = [f32::INFINITY; 3];
+    let player_side = -stage.forward.dot(right);
+    let mut nearest = [None; 4];
     if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) {
         for (entity, rig, _, at, visible) in &candidates {
             let id = FormId(rig.reference);
@@ -154,17 +154,15 @@ fn assemble(
             if rt.game.with_player(id) || rt.game.is_coop_actor(id) || rt.game.is_dead(id) || rt.game.is_dying(id) {
                 continue;
             }
-            let distance = d.length_squared();
-            if distance < best[slot] {
-                best[slot] = distance;
-                seats[slot] = Some(entity);
-            }
+            reserve(&mut nearest, slot, player_side, entity, d.length_squared());
         }
     }
+    let seats = nearest.map(|s| s.map(|(e, _)| e));
     // If the Courier has an end stool, keep the neighbour on the next
     // stool in rather than between the Courier and the camera.
-    let patron = |side| Role::Patron { side, inner: -stage.forward.dot(right) * side > 0.70 };
-    for (slot, role) in [Role::Dealer, patron(-1.0), patron(1.0)].into_iter().enumerate() {
+    let patron = |side| Role::Patron { side, inner: player_side * side > 0.70 };
+    let spare = Role::Patron { side: if player_side > 0.0 { -1.0 } else { 1.0 }, inner: true };
+    for (slot, role) in [Role::Dealer, patron(-1.0), patron(1.0), spare].into_iter().enumerate() {
         let (base, reference, outfit) = if let Some((_, rig, dressed, _, _)) = seats[slot].and_then(|e| candidates.get(e).ok()) {
             (rig.base, rig.reference, Some(Equipment { worn: dressed.worn.clone(), weapon: None, weapon_mods: 0 }))
         } else if role == Role::Dealer {
@@ -177,7 +175,21 @@ fn assemble(
         let drawn = appearance.ok().and_then(|a| dress(&mut commands, root, &actors, &mut ctx, &a, role, seats[slot])).is_some();
         info!("blackjack people: table {table}, {role:?} base={base:08X} reference={:?} drawn={drawn}", seats[slot].map(|_| FormId(reference)));
     }
-    info!("blackjack people: table {table}, seats (dealer, left, right) {seats:?}");
+    info!("blackjack people: table {table}, seats (dealer, left, right, spare) {seats:?}");
+}
+
+// Two gamblers can occupy the same half of the four-stool furniture.
+// Pose both, or one original can stay visible inside the other's body.
+fn reserve(seats: &mut [Option<(Entity, f32)>; 4], slot: usize, player_side: f32, entity: Entity, distance: f32) {
+    let mut candidate = (entity, distance);
+    if seats[slot].is_none_or(|(_, d)| distance < d) {
+        let Some(displaced) = seats[slot].replace(candidate) else { return };
+        candidate = displaced;
+    }
+    let opposite = if player_side > 0.0 { 1 } else { 2 };
+    if slot == opposite && seats[3].is_none_or(|(_, d)| candidate.1 < d) {
+        seats[3] = Some(candidate);
+    }
 }
 
 #[derive(Component)]
@@ -253,6 +265,7 @@ struct Motion {
     sweep: f32,
     across: f32,
     reaction: f32,
+    player_side: f32,
 }
 
 fn motion(shown: &[Shown], reveal: Option<f32>, discard: Option<f32>, paid: Option<f32>, now: f32) -> Motion {
@@ -307,13 +320,15 @@ fn blocking(role: Role, t: f32, m: &Motion) -> Pose {
             Pose {
                 shoulders: Vec3::new(3.45 + m.leaning - m.flip, 21.5 - 8.5 * lean, 13.3 + breath - 2.8 * lean),
                 facing: Vec3::NEG_Y,
-                gaze: Vec3::new((t * 0.68).sin() * 0.10 + 0.24 * m.deal, -1.0, -0.13 - 0.55 * watching - 0.2 * m.reaction),
+                gaze: Vec3::new(0.65 * m.player_side * (1.0 - watching) + (t * 0.68).sin() * 0.08 + 0.24 * m.deal, -1.0, -0.13 - 0.55 * watching - 0.2 * m.reaction),
                 palms: [give.lerp(collect, m.sweep), flip.lerp(Vec3::new(-2.0, 0.5, 2.4), m.sweep)],
                 roll: 1.3 * m.flip,
             }
         }
         Role::Patron { side, inner } => {
-            let (x, y) = if inner { (14.0, -31.0) } else { (32.5, -17.0) };
+            // Keep each pair of hands in its own lane. The adjacent
+            // player's forearm crosses the near edge at an angle.
+            let (x, y) = if inner { (7.5, -34.5) } else { (35.0, -11.5) };
             let facing = Vec3::new(-side * x, -y, 0.0).normalize();
             let across = facing.cross(Vec3::Z);
             let shoulders = Vec3::new(3.45 + x * side, y, 12.7 + breath) + facing * m.reaction;
@@ -450,7 +465,8 @@ fn animate(
         *visibility = Visibility::Hidden;
         let (Some(stage), Some(s), Some(clock)) = (stage.as_deref(), session, time.as_ref()) else { continue };
         let now = clock.elapsed_secs();
-        let m = motion(&s.shown, s.reveal, s.discard.as_ref().map(|d| d.0), s.paid.map(|p| p.0), now);
+        let mut m = motion(&s.shown, s.reveal, s.discard.as_ref().map(|d| d.0), s.paid.map(|p| p.0), now);
+        m.player_side = -stage.forward.dot(stage.counter.cross(Vec3::Y));
         let offset = match person.role {
             Role::Dealer => 0.0,
             Role::Patron { side, .. } => 5.0 + side * 2.0,
@@ -495,6 +511,21 @@ mod tests {
         assert!(gambler("VTopsGamblerCFg"));
         for name in ["VWranglerDealer2", "VFSHighTimesDealer", "VStreetDeadGambler01", "Boone", "VMS18WhiteGlovePitBoss"] {
             assert!(!gambler(name));
+        }
+    }
+
+    #[test]
+    fn two_gamblers_on_the_far_side_take_distinct_stools() {
+        let mut world = World::new();
+        let [a, b, c] = [(); 3].map(|_| world.spawn_empty().id());
+        for (side, far, near) in [(-0.9, 2, 1), (0.9, 1, 2)] {
+            let mut seats = [None; 4];
+            reserve(&mut seats, far, side, a, 20.0);
+            reserve(&mut seats, far, side, b, 10.0);
+            reserve(&mut seats, near, side, c, 8.0);
+            assert_eq!(seats[far], Some((b, 10.0)));
+            assert_eq!(seats[3], Some((a, 20.0)));
+            assert_eq!(seats[near], Some((c, 8.0)));
         }
     }
 
