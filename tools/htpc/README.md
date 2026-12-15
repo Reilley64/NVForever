@@ -17,8 +17,15 @@ htpc native
 
 Each build prints JSON with `executable`, wall seconds and size. Compare portable
 and native first; neither needs LLVM tools. Stock Cargo builds are unaffected.
-The only codegen change in `native` is `-Ctarget-cpu=native`. Keep the same
-source, distrobox, compiler, Cargo config and system libraries for all stages.
+Keep the same source, distrobox, compiler, Cargo config and system libraries
+for all stages.
+
+`native`, `generate` and `use` keep `-Ctarget-cpu=native` and pass
+`--cfg=curve25519_dalek_backend="simd"` via `CARGO_ENCODED_RUSTFLAGS`.
+[observed] With the locked curve25519-dalek 5.1.0 and no `precomputed-tables`,
+its AVX-512 IFMA path imports a missing `BASEPOINT_ODD_LOOKUP_TABLE` (E0432).
+The SIMD override selects dalek's supported fallback without disabling AVX-512
+for other code. `portable` gets neither flag.
 
 ## Optional project-only PGO
 

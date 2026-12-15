@@ -15,6 +15,8 @@ sys.path.insert(0, str(HERE))
 import build
 import pgo
 
+NATIVE_FLAGS = ["-Cstrip=none", "-Ctarget-cpu=native", '--cfg=curve25519_dalek_backend="simd"']
+
 
 class Pipeline(unittest.TestCase):
     def setUp(self):
@@ -141,7 +143,7 @@ class Pipeline(unittest.TestCase):
             self.step("portable")
             self.step("native")
         self.assertEqual(self.envs[0]["CARGO_ENCODED_RUSTFLAGS"], "-Cstrip=none")
-        self.assertEqual(self.envs[1]["CARGO_ENCODED_RUSTFLAGS"], "-Cstrip=none\x1f-Ctarget-cpu=native")
+        self.assertEqual(self.envs[1]["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"), NATIVE_FLAGS)
         for env in self.envs:
             self.assertNotIn("NVF_OFFICIAL_BUILD", env)
             self.assertNotIn("RUSTFLAGS", env)
@@ -159,7 +161,10 @@ class Pipeline(unittest.TestCase):
             self.step("merge")
             self.step("use")
         self.assertEqual(self.clean, [["nvforever", "nvf-play", "fnv-game"]] * 2)
-        for env in self.envs:
+        for stage, env in zip(("native", "generate", "use"), self.envs, strict=True):
+            self.assertEqual(env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"), NATIVE_FLAGS)
+            record = json.loads((self.work / stage / "build.json").read_text())
+            self.assertEqual(record["flags"], NATIVE_FLAGS)
             self.assertEqual(env["CARGO_BUILD_JOBS"], "16")
             self.assertEqual(env["CARGO_BUILD_BUILD_DIR"], str(self.work / "native-target"))
         self.assertTrue((self.work / "native/nvforever").is_file())
