@@ -113,14 +113,14 @@ fn assemble(
 ) {
     let session = live(stage.as_deref(), screen.as_deref());
     if let Some((table, opened, root)) = cast.table {
-        if session.is_some_and(|s| s.table_ref == Some(table) && s.opened == opened) {
+        if session.is_some_and(|s| s.opened == opened) && stage.as_ref().is_some_and(|v| v.table == Some(table)) {
             return;
         }
         commands.entity(root).try_despawn();
         cast.table = None;
     }
     let (Some(s), Some(stage), Some(actors), Some(mut parts), Some(mut models)) = (session, stage, actors, parts, models) else { return };
-    let Some(table) = s.table_ref else { return };
+    let Some(table) = stage.table else { return };
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
     // Local table axes: screen right, towards the dealer, up. Origin = hole card.
     let frame = Transform {
@@ -232,7 +232,7 @@ fn dress(
 // Deck (6.08, -13.61) relative to Dealer_01 (4.14, 3.45), projected onto
 // the first-card axes. The slide continues after the fingers release it.
 const SHOE: Vec3 = Vec3::new(13.7, 10.4, 2.2);
-const REST: Vec3 = Vec3::new(-5.5, 7.2, 3.5);
+const REST: Vec3 = Vec3::new(-9.5, 9.5, 2.0);
 
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -294,13 +294,13 @@ fn blocking(role: Role, t: f32, m: &Motion) -> Pose {
     match role {
         Role::Dealer => {
             let release = if m.to_player { Vec3::new(9.2, 2.2, 2.8) } else { Vec3::new(10.5, 5.6, 1.9) };
-            let give = SHOE.lerp(release, m.deal);
+            let give = Vec3::new(5.2, 12.8, 2.2).lerp(SHOE, m.leaning).lerp(release, m.deal);
             let flip = REST.lerp(Vec3::new(-1.6, 0.4, 2.1), m.flip);
             let collect = Vec3::new(2.0, -1.0, 1.7).lerp(Vec3::new(16.0, 10.0, 2.0), m.across);
-            let lean = (0.60 * m.leaning).max(m.flip).max(m.sweep * (1.0 - m.across));
+            let lean = (0.69 * m.leaning).max(m.flip).max(m.sweep * (1.0 - m.across));
             let watching = m.leaning.max(m.flip).max(m.sweep);
             Pose {
-                shoulders: Vec3::new(1.8 + m.leaning, 14.0 - 4.3 * lean, 15.8 + breath - 3.8 * lean),
+                shoulders: Vec3::new(-4.5 + 5.6 * lean, 21.5 - 9.3 * lean, 13.0 + breath - 4.3 * lean),
                 facing: Vec3::NEG_Y,
                 gaze: Vec3::new((t * 0.68).sin() * 0.10 + 0.24 * m.deal, -1.0, -0.13 - 0.55 * watching - 0.2 * m.reaction),
                 palms: [give.lerp(collect, m.sweep), flip.lerp(Vec3::new(-2.0, 0.5, 2.4), m.sweep)],
@@ -373,7 +373,17 @@ impl Person {
         let across = p.facing.cross(Vec3::Z);
         let turn = Quat::from_rotation_z(across.y.atan2(across.x) - axis.y.atan2(axis.x));
         self.pose[0].rotation = turn;
-        self.pose[0].translation = p.shoulders - turn * left.lerp(right, 0.5);
+        if self.role == Role::Dealer {
+            // The straight edge and tray run diagonally to the card axis.
+            // Bend over that edge from the waist; translating a rigid torso
+            // with the dealing hand puts the jacket through the felt.
+            let spine = self.node("Bip01 Spine")?;
+            let bend = (21.5 - p.shoulders.y) / 9.3;
+            let tilt = Quat::from_axis_angle(Vec3::new(0.86, 0.51, 0.0).normalize(), 0.43 + 0.62 * bend);
+            self.turn(spine, tilt * self.at(spine).rotation)?;
+        }
+        let middle = self.at(self.node("Bip01 L UpperArm")?).translation.lerp(self.at(self.node("Bip01 R UpperArm")?).translation, 0.5);
+        self.pose[0].translation = p.shoulders - middle;
         let head = self.node("Bip01 Head")?;
         let bind = self.skeleton.bind_world[head].to_scale_rotation_translation().1;
         self.turn(head, facing(p.gaze) * bind)?;

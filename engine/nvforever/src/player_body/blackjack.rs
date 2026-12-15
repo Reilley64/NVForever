@@ -187,10 +187,19 @@ fn seated(a: &mut Animator, stage: &TableStage, scale: f32, elapsed: f32, look: 
         }
     }
     let units = stage.scale / scale;
-    let seat = Vec3::new(0.0, -16.0, 12.5) * units;
+    // A chair is sized for the actor, not the menu's felt. A tall table scale
+    // used to pull both knees through the rail. Keep the legs under it even
+    // for an idle that normally rests the feet on a stool's foot bar.
+    for thigh in ["Bip01 L Thigh", "Bip01 R Thigh"] {
+        if let Some(i) = index(thigh) {
+            let parent = a.model_space(a.skel.parents[i]?).to_scale_rotation_translation().1;
+            a.locals[i].rotation = (parent.inverse() * Quat::from_rotation_x(-0.48) * parent * a.locals[i].rotation).normalize();
+        }
+    }
+    let seat = Vec3::new(0.0, -15.5 * units, 22.0);
     for ((bones, side), offset) in [(left, -1.0), (right, 1.0)].into_iter().zip(action) {
         // A palm's depth above the felt is in skeleton units, not menu-model units.
-        let wrist = (Vec3::new(side * 9.6, -8.0, 0.0) + offset) * units + Vec3::Z * 3.1;
+        let wrist = (Vec3::new(side * 9.1, -6.4, 0.0) + offset) * units + Vec3::Z * 2.35;
         reach(a, bones, middle + wrist - seat, side)?;
     }
     let game = |p| Vec3::from_array(nvf_play::space::to_game(p));
@@ -263,7 +272,7 @@ mod tests {
         for (hand, side) in [(3, -1.0), (6, 1.0)] {
             let (_, turn, wrist) = a.model_space(hand).to_scale_rotation_translation();
             let at = nvf_play::space::to_bevy(root.transform_point(wrist).to_array());
-            let want = stage.player + (stage.right * (side * 9.6) - stage.forward * 8.0) * stage.scale + Vec3::Y * 3.1;
+            let want = stage.player + (stage.right * (side * 9.1) - stage.forward * 6.4) * stage.scale + Vec3::Y * 2.35;
             assert!(at.abs_diff_eq(want, 1e-3), "{at:?} vs {want:?}");
             assert!((turn * Vec3::Y).abs_diff_eq(Vec3::NEG_Z, 1e-4));
         }
@@ -272,7 +281,7 @@ mod tests {
         assert_eq!(root.scale, Vec3::ONE);
         let wrist = root.transform_point(a.model_space(6).translation.into());
         let at = nvf_play::space::to_bevy(wrist.to_array());
-        let want = stage.player + (stage.right * 7.8 - stage.forward * 6.3) * stage.scale + Vec3::Y * 3.1;
+        let want = stage.player + (stage.right * 7.3 - stage.forward * 4.7) * stage.scale + Vec3::Y * 2.35;
         assert!(at.abs_diff_eq(want, 1e-3), "the tap must reach the felt: {at:?} vs {want:?}");
     }
 
