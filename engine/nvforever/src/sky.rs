@@ -545,6 +545,8 @@ pub struct SkyLight {
     /// Visual preset sky overrides (`tone_presets.rs`): x sky brightness scale (1 unchanged),
     /// y sky saturation multiplier (1 unchanged).
     pub preset: Vec4,
+    /// Display-space horizon, lower and upper colours, mixed per vertex by sky.wesl.
+    pub dome: [Vec4; 3],
 }
 
 impl Default for SkyLight {
@@ -561,11 +563,16 @@ impl Default for SkyLight {
             twilight: Vec4::ZERO,
             twilight_upper: Vec4::ZERO,
             preset: Vec4::new(1.0, 1.0, 0.0, 0.0),
+            dome: [Vec4::ZERO; 3],
         }
     }
 }
 
 impl MaterialExtension for SkyDisplay {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://nvforever/sky.wesl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://nvforever/sky.wesl".into()
     }
@@ -2019,6 +2026,13 @@ impl SkyState {
         col.to_array()
     }
 
+    // Leave the weights in the mesh. Recolouring the mesh would evict it until the
+    // streaming upload budget allowed it back, losing both sky and depth-equal clouds.
+    fn dome_palette(&self) -> [Vec4; 3] {
+        [ColorType::Horizon, ColorType::SkyLower, ColorType::SkyUpper]
+            .map(|ty| Vec3::from_array(self.color(ty).map(crate::lodgen::linear_to_srgb)).extend(0.0))
+    }
+
     /// How daylight changes the sky's display colours now (see [`SkyLight`]).
     fn light(&self, fair_sun: f32, fair_disc: f32) -> SkyLight {
         // The disc and glare fade out as the sun sets [hypothesis: the game shows no glare
@@ -2055,6 +2069,7 @@ impl SkyState {
             // The twilight glow's colours, only where the physical sky is drawn.
             twilight: if clearness > 0.0 { twilight.horizon.extend(0.0) } else { Vec4::ZERO },
             twilight_upper: if clearness > 0.0 { twilight.upper.extend(0.0) } else { Vec4::ZERO },
+            dome: self.dome_palette(),
             preset: Vec4::new(1.0, 1.0, 0.0, 0.0),
         }
     }
@@ -2601,6 +2616,8 @@ pub fn setup_sky(
         // Opaque, so it is drawn before every transparent part of the world.
         MeshMaterial3d(materials.add({
             let mut m = sky_material(StandardMaterial::default(), 2.0);
+            m.extension.light.dome = sky.dome_palette();
+            info!("sky: a new dome coloured from {}'s sky colours", sky.weather.edid.as_deref().unwrap_or("the weather"));
             m.extension.sun_texture = sun_tex;
             m.extension.glare_texture = glare_tex.clone();
             m.extension.smooth_sun = smooth_sun.clone();
@@ -3402,16 +3419,6 @@ pub fn update_night_sky(
     }
 }
 
-/// The dome mesh last coloured and the sky colours it was coloured with.
-type DomeShown = (AssetId<Mesh>, [f32; 9]);
-
-/// Whether the dome mesh `mesh` needs colouring for the sky colours `now`: a new dome (a
-/// worldspace change spawns one whose vertex colours are still the atmosphere's weights,
-/// drawn as a green-to-red sky, #1395) or colours that moved noticeably since `shown`.
-fn dome_needs_colour(shown: Option<DomeShown>, mesh: AssetId<Mesh>, now: [f32; 9]) -> bool {
-    shown.is_none_or(|(was_mesh, was)| was_mesh != mesh || was.iter().zip(now).any(|(a, b)| (a - b).abs() > 1e-3))
-}
-
 /// Colour of an atmosphere vertex whose colour is `w`, linear RGB: horizon × red plus
 /// sky-lower × green plus sky-upper × blue, mixed as display (sRGB) values [observed
 /// 2026-11-16, base game, FalloutNV.esm's WastelandClear at 09:09 (upper (40, 46, 255),
@@ -3601,15 +3608,13 @@ pub fn fade_cadence(mut sky: ResMut<SkyState>, graphics: Option<Res<crate::graph
 pub fn update_sky(
     mut sky: ResMut<SkyState>,
     time: Res<Time>,
-    mut meshes: ResMut<Assets<Mesh>>,
     mut clear: ResMut<ClearColor>,
     mut ambient: ResMut<GlobalAmbientLight>,
     cam: Query<(&Transform, &mut DistanceFog), (With<FlyCam>, Without<SkyDome>, Without<Sun>, Without<CloudLayer>)>,
-    mut dome: Query<(&Mesh3d, &SkyDome, &mut Transform), (Without<FlyCam>, Without<Sun>, Without<CloudLayer>)>,
+    mut dome: Query<&mut Transform, (With<SkyDome>, Without<FlyCam>, Without<Sun>, Without<CloudLayer>)>,
     mut sun: Query<(&mut DirectionalLight, &mut Transform), (With<Sun>, Without<FlyCam>, Without<SkyDome>, Without<CloudLayer>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
     mut flashed: Local<bool>,
-    mut dome_shown: Local<Option<DomeShown>>,
     mut last_interior_fog: Local<Option<(f32, f32, f32)>>,
     screen: Option<Res<crate::imagespace::ScreenModifiers>>,
     tweaks: Option<Res<nvf_play::tweaks::TweakSettings>>,
@@ -3647,7 +3652,7 @@ pub fn update_sky(
     // stays as it was (it follows the camera), and what changed shows when the view goes
     // live again (`changed` is left set).
     if volume.4.as_deref().is_some_and(|p| p.holds_view()) {
-        if let Ok((_, _, mut t)) = dome.single_mut() {
+        if let Ok(mut t) = dome.single_mut() {
             if t.scale != Vec3::ZERO {
                 t.translation = cam_pos;
             }
@@ -3678,7 +3683,7 @@ pub fn update_sky(
             return;
         }
         let c = |v: [u8; 3]| to_color(v.map(fnv_world::sky::srgb_to_linear));
-        if let Ok((_, _, mut t)) = dome.single_mut() {
+        if let Ok(mut t) = dome.single_mut() {
             t.scale = Vec3::ZERO;
         }
         clear.0 = c(l.fog_color);
@@ -3719,7 +3724,7 @@ pub fn update_sky(
     // shrunk to nothing in interiors: give it its size back (the sun disc and glare are
     // drawn on it, so after the first interior, e.g. a new game's Doc Mitchell's house,
     // neither showed again).
-    if let Ok((_, _, mut t)) = dome.single_mut() {
+    if let Ok(mut t) = dome.single_mut() {
         t.translation = cam_pos;
         if t.scale == Vec3::ZERO {
             info!("sky: outdoors again, the sky dome (with the sun disc and glare) shown");
@@ -3775,7 +3780,7 @@ pub fn update_sky(
         light.glare = (light.glare.truncate() * preset_light.sun).extend(light.glare.w);
     }
     // Physical lighting night lunar scatter strength (0 by day, on new/absent moon, or outside
-    // Physical lighting), packed into `twilight.w` so SkyLight keeps its 11-vec4 std140 layout.
+    // Physical lighting), packed into `twilight.w`.
     let phys_moon = if nvf_assets::authored::physical_pbr() && !crate::lights::display_clip() && sky.climate.has_moon() {
         let moon_y = (-sky.sun_dir().y).max(0.0);
         let moon_vis = sky.night_visibility().1;
@@ -3806,46 +3811,19 @@ pub fn update_sky(
                 a.abs_diff_eq(b, 1e-3)
             }
         };
-        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) && (old.twilight.w == 0.0) == (new.twilight.w == 0.0) && same(old.twilight_upper, new.twilight_upper) && same_preset(old.preset, new.preset) {
+        let same_dome = old.params.w <= 1.5 || old.dome.into_iter().zip(new.dome).all(|(a, b)| same(a, b));
+        if same_dome && same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) && (old.twilight.w == 0.0) == (new.twilight.w == 0.0) && same(old.twilight_upper, new.twilight_upper) && same_preset(old.preset, new.preset) {
             continue;
         }
         if let Some(mut m) = materials.get_mut(id) {
             m.extension.light = new;
         }
     }
-    let raw_upper = sky.color(ColorType::SkyUpper);
-    let raw_lower = sky.color(ColorType::SkyLower);
-    let raw_horizon = sky.color(ColorType::Horizon);
-    let upper = apply_sky_color_preset(raw_upper, preset_light.sky, preset_atmo.sky_saturation);
-    let lower = apply_sky_color_preset(raw_lower, preset_light.sky, preset_atmo.sky_saturation);
-    let horizon = apply_sky_color_preset(raw_horizon, preset_light.sky, preset_atmo.sky_saturation);
-    // The dome is coloured again only when its colours moved noticeably (as the sky
-    // materials above): a changed mesh is sent to the GPU again, every frame before (#897).
-    // Apply preset scaling *after* `dome_color` so `linear_to_srgb`'s [0..1] clamp never
-    // clips saturated sky channels when sky > 1 or sky_saturation > 1.
-    let shown = [upper[0], upper[1], upper[2], lower[0], lower[1], lower[2], horizon[0], horizon[1], horizon[2]];
-    if let Some((m, weights, _)) = dome.single().ok().filter(|(m, _, _)| dome_needs_colour(*dome_shown, m.0.id(), shown)) {
-        if dome_shown.is_none_or(|(was, _)| was != m.0.id()) {
-            info!("sky: a new dome coloured from {}'s sky colours", sky.weather.edid.as_deref().unwrap_or("the weather"));
-        }
-        *dome_shown = Some((m.0.id(), shown));
-        if let Some(mut mesh) = meshes.get_mut(&m.0) {
-            let cols: Vec<[f32; 4]> = weights
-                .0
-                .iter()
-                .map(|wt| {
-                    let c = apply_sky_color_preset(dome_color(*wt, raw_lower, raw_horizon, raw_upper), preset_light.sky, preset_atmo.sky_saturation);
-                    [c[0], c[1], c[2], 1.0]
-                })
-                .collect();
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, cols);
-        }
-    }
     let physical = nvf_assets::authored::physical_pbr();
     clear.0 = to_color(if physical {
         apply_sky_color_preset(sky.physical_horizon_color(), preset_light.sky, preset_atmo.sky_saturation)
     } else {
-        lower
+        apply_sky_color_preset(sky.color(ColorType::SkyLower), preset_light.sky, preset_atmo.sky_saturation)
     });
 
     let sunlight = sky.color(ColorType::Sunlight);
@@ -4949,17 +4927,31 @@ mod tests {
     }
 
     #[test]
-    fn a_new_dome_is_coloured_even_when_the_sky_colours_stay() {
-        // #1395: on a worldspace change the colours were recorded against the old dome in
-        // the frame before the new one spawned; the new one kept its raw weights.
-        let colours = [0.2, 0.4, 0.5, 0.5, 0.6, 0.6, 0.6, 0.7, 0.7];
-        let (old, new) = (AssetId::<Mesh>::from(bevy::asset::uuid::Uuid::from_u128(1)), AssetId::<Mesh>::from(bevy::asset::uuid::Uuid::from_u128(2)));
-        assert!(dome_needs_colour(None, old, colours));
-        assert!(!dome_needs_colour(Some((old, colours)), old, colours));
-        assert!(dome_needs_colour(Some((old, colours)), new, colours));
-        let mut moved = colours;
-        moved[0] += 0.01;
-        assert!(dome_needs_colour(Some((old, colours)), old, moved));
+    fn the_dome_follows_daylight_without_reuploading_the_mesh() {
+        // No Assets<Mesh> resource: the weather must only update the material.
+        let mut app = App::new();
+        app.insert_resource(mojave_dawn_sky(7.0))
+            .init_resource::<Time>()
+            .init_resource::<ClearColor>()
+            .init_resource::<GlobalAmbientLight>()
+            .init_resource::<Assets<SkyMaterial>>()
+            .add_systems(Update, update_sky);
+        app.world_mut().spawn((Transform::default(), initial_fog(), FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
+        let add = |app: &mut App| app.world_mut().resource_mut::<Assets<SkyMaterial>>().add(sky_material(default(), 2.0));
+        let dome = add(&mut app);
+        let palette = |app: &App, h: &Handle<SkyMaterial>| app.world().resource::<Assets<SkyMaterial>>().get(h).unwrap().extension.light.dome;
+        app.update();
+        let dawn = palette(&app, &dome);
+        assert!(dawn[0].truncate().abs_diff_eq(Vec3::new(184.0, 156.0, 157.0) / 255.0, 1e-5));
+        app.world_mut().resource_mut::<SkyState>().set_hour(8.0, true);
+        app.update();
+        let day = palette(&app, &dome);
+        assert_ne!(day[0], dawn[0]);
+        // #1395: a new dome needs colouring even if the weather hasn't moved.
+        let replacement = add(&mut app);
+        app.world_mut().resource_mut::<SkyState>().changed = true;
+        app.update();
+        assert_eq!(palette(&app, &replacement), day);
     }
 
     #[test]
