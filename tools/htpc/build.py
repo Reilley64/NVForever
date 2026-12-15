@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 
 import pgo
 
@@ -107,27 +106,7 @@ def require_space(work, needed):
         raise ValueError(f"only {free / GIB:.1f} GiB free; need {needed / GIB:.1f} GiB before this step")
 
 
-def prepare_native(target, identity, env):
-    # Cargo doesn't fingerprint flags added *inside* RUSTC_WRAPPER. Explicitly
-    # invalidate our packages, never the shared Bevy/wgpu dependency graph.
-    stamp = target / "htpc-inputs.json"
-    if target.is_symlink():
-        raise ValueError("refusing a linked native target")
-    if not target.exists():
-        target.mkdir()
-        stamp.write_text(json.dumps(identity))
-        return
-    if not stamp.is_file() or json.loads(stamp.read_text()) != identity:
-        raise ValueError("stale native target; start a fresh --work")
-    packages = tomllib.loads((ROOT / "engine/Cargo.lock").read_text(encoding="utf-8"))["package"]
-    names = [p["name"] for p in packages if "source" not in p and p["name"].startswith(("fnv-", "nvf-", "nvforever"))]
-    if "nvforever" not in names:
-        raise ValueError("missing nvforever in engine/Cargo.lock")
-    run("cargo", "clean", "--release", "--locked", "--target", HOST, "--target-dir", target,
-        *(arg for name in names for arg in ("-p", name)), env=env)
-
-
-def compile_game(stage, work, scratch, out, identity):
+def compile_game(stage, work, scratch, out):
     flags = ["-Cstrip=none"]
     if stage != "portable":
         # Dalek 5.1.0's AVX-512 backend imports a table absent without precomputed-tables.
@@ -137,15 +116,15 @@ def compile_game(stage, work, scratch, out, identity):
         if key.startswith(("CARGO_PROFILE_RELEASE_", "NVF_")) or key in (
             "RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "LLVM_PROFILE_FILE",
             "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_RUSTC", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR",
+            "CARGO_BIN_NAME", "CARGO_MANIFEST_DIR",
         ):
             del env[key]
-    target = scratch / "target" if stage == "portable" else work / "native-target"
+    # Wrapper flags aren't fingerprinted. Let Cargo create a new target for every build.
+    target = scratch / "target"
     env.update(CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags), CARGO_BUILD_BUILD_DIR=str(target),
                CARGO_PROFILE_RELEASE_DEBUG="line-tables-only", CARGO_PROFILE_RELEASE_STRIP="none",
                RUSTC="rustc", RUSTC_WRAPPER="", RUSTC_WORKSPACE_WRAPPER="",
                CARGO_INCREMENTAL="0", TMPDIR=str(scratch))
-    if stage != "portable":
-        prepare_native(target, identity, env)
     if stage in ("generate", "use"):
         # Don't pay to instrument Bevy, wgpu or the rest of the external graph.
         if stage == "generate":
@@ -223,6 +202,10 @@ def execute(stage, work, min_free_gib):
     identity = inputs()
     if stage not in ("portable", "native"):
         tool = profdata(identity["rustc"])
+    if stage in ("native", "generate"):
+        other = "generate" if stage == "native" else "native"
+        if (work / other).exists():
+            verify(work, other, "nvforever", identity)
     if stage in ("train", "merge", "use"):
         generated = verify(work, "generate", "nvforever", identity)
         prefix = "nvf-" + generated["sha256"][:16] + "-"
@@ -247,7 +230,7 @@ def execute(stage, work, min_free_gib):
         if stage == "merge":
             record = merge(work, tool, out, prefix)
         else:
-            record = compile_game(stage, work, scratch, out, identity)
+            record = compile_game(stage, work, scratch, out)
         if inputs() != identity:
             raise ValueError("source or toolchain changed during the operation")
         record.update(inputs=identity, seconds=round(time.monotonic() - start, 2))
