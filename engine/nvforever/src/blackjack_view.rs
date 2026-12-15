@@ -48,7 +48,7 @@ use nvf_assets::anim_play::Clip;
 use nvf_assets::model::{ModelCtx, Rig};
 use nvf_assets::nif_material::NifMaterial;
 use nvf_play::blackjack::presentation::Presentation;
-use nvf_play::blackjack::{BlackjackScreen, BlackjackView, Shown, Session};
+use nvf_play::blackjack::{BlackjackScreen, BlackjackView, Shown, Session, CARD_SECONDS, REVEAL_SECONDS};
 use nvf_play::pause::AidTime;
 use std::collections::HashMap;
 
@@ -465,7 +465,7 @@ fn show(
         };
         table_camera.set_if_neq(crate::roulette_view::TableCamera(Some(camera)));
     }
-    pose(&drawn.models, &s.shown, s.discard.as_ref(), s.reveal, now, model_of, drawn.stage.active, &mut transforms, &mut visibility);
+    pose(&drawn.models, &s.shown, s.discard.as_ref(), s.reveal, now, &mut stage, drawn.dealer_spot, &mut transforms, &mut visibility);
     // The arrow at the hand being played, after a split.
     let split = !drawn.stage.active && s.table.hands.len() == 2 && s.table.phase == fnv_game::blackjack::Phase::Playing;
     for (i, a) in drawn.arrows.iter().enumerate() {
@@ -682,8 +682,61 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
     true
 }
 
-/// Each card on the table posed by its sequence; the others hidden. `slot` says which of
-/// `models` a seat's cards are (beyond them: not drawn here).
+/// Shape an open hand from the bind pose. Keep the index long for contact;
+/// the outer fingers fold farther and the thumb closes toward the edge.
+/// Local +Y faces into either palm, but the thumbs are on opposite Z sides.
+pub(crate) fn fingers(name: &str, mut bind: Transform, grip: f32) -> Transform {
+    let side = if name.contains(" R ") { 1.0 } else { -1.0 };
+    if name.ends_with(" Thumb1") {
+        bind.rotation = Quat::from_rotation_y(side * (0.19 + 0.22 * grip)) * bind.rotation;
+    } else if let Some((_, digit)) = name.split_once(" Finger") {
+        let curl = match digit.as_bytes().first() {
+            Some(b'1') => -0.05,
+            Some(b'2') => 0.08,
+            Some(b'3') => 0.25,
+            Some(b'4') => 0.35,
+            _ => return bind,
+        };
+        if digit == "4" {
+            bind.rotation = Quat::from_rotation_y(-side * 0.09) * bind.rotation;
+        }
+        let bend = 0.09 + curl * grip;
+        bind.rotate_local_z(if digit.len() == 1 { bend * 0.28 } else { bend });
+    }
+    bind
+}
+
+#[test]
+fn a_pinch_closes_both_thumbs_and_leaves_the_index_extended() {
+    for side in ["L", "R"] {
+        let turn = |bone: &str, grip| fingers(&format!("Bip01 {side} {bone}"), Transform::IDENTITY, grip).rotation;
+        let movement = |bone| turn(bone, 0.0).angle_between(turn(bone, 1.0));
+        assert!(movement("Thumb1") > 0.2);
+        assert!(movement("Finger41") > movement("Finger21"));
+        assert!(movement("Finger11") < 0.06);
+        assert_eq!(turn("Hand", 1.0), Quat::IDENTITY);
+    }
+}
+
+// Give the hand time to reach the shoe or the face-down card. Rescale the
+// rest of the native clip to keep the original landing and input deadlines.
+pub(crate) const PICKUP: f32 = 0.14;
+pub(crate) const RELEASE: f32 = 0.30;
+pub(crate) const CATCH: f32 = 0.105;
+
+fn after_reach(age: f32, reach: f32, duration: f32) -> f32 {
+    (age - reach).max(0.0) * duration / (duration - reach)
+}
+
+#[test]
+fn reach_waits_for_contact_without_delaying_landing() {
+    for (reach, end) in [(PICKUP, CARD_SECONDS), (CATCH, REVEAL_SECONDS)] {
+        assert_eq!(after_reach(reach, reach, end), 0.0);
+        assert!((after_reach(end, reach, end) - end).abs() < 1e-6);
+    }
+}
+
+/// Each card on the table posed by its sequence; the others hidden.
 #[allow(clippy::too_many_arguments)]
 fn pose(
     models: &[CardModel],
@@ -691,11 +744,13 @@ fn pose(
     discard: Option<&(f32, Vec<Shown>)>,
     reveal: Option<f32>,
     now: f32,
-    slot: fn(Seat) -> usize,
-    immersive: bool,
+    stage: &mut TableStage,
+    dealer: Vec3,
     transforms: &mut Query<&mut Transform>,
     visibility: &mut Query<&mut Visibility>,
 ) {
+    let immersive = stage.active;
+    stage.contact = None;
     let mut on_table: [[Option<Place>; 7]; 3] = [[None; 7]; 3];
     // In the seated view the up-card must land when the HUD says it does.
     // The authored model's first slot is the hole, not the logical first draw.
@@ -703,13 +758,13 @@ fn pose(
     // The last round's cards: their discard sequence.
     if let Some((since, cards)) = discard {
         for c in cards {
-            if let Some(m) = on_table.get_mut(slot(c.seat)).filter(|_| c.index < 7) {
+            if let Some(m) = on_table.get_mut(model_of(c.seat)).filter(|_| c.index < 7) {
                 m[index(c)] = Some((c.since, Some(now - since)));
             }
         }
     }
     for c in shown {
-        if let Some(m) = on_table.get_mut(slot(c.seat)).filter(|_| c.index < 7 && now >= c.since) {
+        if let Some(m) = on_table.get_mut(model_of(c.seat)).filter(|_| c.index < 7 && now >= c.since) {
             m[index(c)] = Some((c.since, None));
         }
     }
@@ -721,9 +776,12 @@ fn pose(
             }
             let Some((since, discard)) = *at else { continue };
             let dealt = now - since;
-            if immersive && m.prefix == "Dealer" && k == 0 && discard.is_none() {
+            let hole = m.prefix == "Dealer" && k == 0 && discard.is_none();
+            let turning = reveal.filter(|&r| hole && now >= r);
+            let split = m.prefix == "Hand2" && k == 0;
+            if immersive && hole {
                 // Don't rely on back-face culling when leaning over the table.
-                let up = reveal.is_some_and(|r| now >= r);
+                let up = turning.is_some_and(|r| now >= r + CATCH);
                 for &e in &card.faces {
                     if let Ok(mut face) = visibility.get_mut(e) {
                         face.set_if_neq(if up { Visibility::Inherited } else { Visibility::Hidden });
@@ -738,17 +796,19 @@ fn pose(
                     let clip = m.clip(&format!("{}_Discard", m.prefix));
                     (sampled(&m.rig, clip, card.node, clip_time(clip, t)), 1.0 - progress(clip, t))
                 }
-                None if m.prefix == "Dealer" && k == 0 && reveal.is_some_and(|r| now >= r) => {
-                    // The flip played in REVEAL_SECONDS whatever the sequence's own length
-                    //, so the pause after it is the logic's.
+                None if turning.is_some() => {
+                    // Play the flip within REVEAL_SECONDS whatever the clip's length.
                     let clip = m.clip("Dealer_Reveal");
                     let own = clip.map_or(1.0, |c| (c.stop - c.start) / c.frequency.max(1e-3));
-                    let t = (now - reveal.unwrap_or(now)) * own / nvf_play::blackjack::REVEAL_SECONDS;
+                    let age = now - turning.unwrap_or(now);
+                    let t = if immersive { after_reach(age, CATCH, REVEAL_SECONDS) } else { age };
+                    let t = t * own / REVEAL_SECONDS;
                     (sampled(&m.rig, clip, card.node, clip_time(clip, t)), 1.0)
                 }
                 None => {
                     let clip = m.clip(&format!("{}_{:02}", m.prefix, k + 1));
-                    (sampled(&m.rig, clip, card.node, clip_time(clip, dealt)), progress(clip, dealt))
+                    let t = if immersive && !split { after_reach(dealt, PICKUP, CARD_SECONDS) } else { dealt };
+                    (sampled(&m.rig, clip, card.node, clip_time(clip, t)), progress(clip, t))
                 }
             };
             tr.translation += card.spread * fan;
@@ -759,6 +819,18 @@ fn pose(
                 tr.translation += Vec3::new(x, y, 0.0) * (0.085 * fan);
                 tr.rotation = Quat::IDENTITY.slerp(card.seat_turn, fan) * tr.rotation;
                 tr.rotate_z(0.025 * x * fan);
+                // Use the actual fitted fan and sampled clip, including edge
+                // seats. No face, rank or future draw enters the pose.
+                if discard.is_none() && !split && turning.map_or(dealt < RELEASE, |r| now - r < REVEAL_SECONDS) {
+                    let mut centre = tr.translation;
+                    let mut node = card.node;
+                    while let Some(parent) = m.rig.nodes[node].parent.filter(|&n| n != 0) {
+                        centre = m.rig.nodes[parent].local.transform_point(centre);
+                        node = parent;
+                    }
+                    let p = centre - dealer;
+                    stage.contact = Some(Vec3::new(-p.y, p.x, p.z));
+                }
             }
             if let Ok(mut t) = transforms.get_mut(card.entity) {
                 *t = tr;

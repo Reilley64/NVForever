@@ -3,7 +3,7 @@
 //! not a layer on either gameplay animator: no root motion, text keys or script pose.
 
 use super::*;
-use crate::blackjack_view::TableStage;
+use crate::blackjack_view::{fingers, TableStage};
 use fnv_game::blackjack::{Action, Seat};
 use nvf_assets::bone_overrides::BoneOverrideSystems;
 use nvf_play::blackjack::{presentation::Presentation, BlackjackInput, BlackjackScreen, CARD_SECONDS};
@@ -136,7 +136,13 @@ fn gesture(now: f32, input: Option<(f32, BlackjackInput)>, collect: Option<f32>)
     let Some((at, command)) = input else { return [still; 2] };
     let dt = now - at;
     match command {
-        Bet { .. } | MaxBet | SetBet(_) | Deal => [Vec3::new(1.3, 2.2, 1.0) * pulse(dt / 0.5), still],
+        Bet { .. } | MaxBet | SetBet(_) => [Vec3::new(0.9, 1.3, 0.5) * pulse(dt / 0.4), still],
+        Deal => {
+            // Push from behind the stack, open the hand, then lift on
+            // the way back. The stake slides on without the fingers.
+            let push = pulse(dt / 0.55);
+            [Vec3::new(1.4 * push, 2.7 * push, 0.85 * pulse((dt - 0.21) / 0.38)), still]
+        }
         Play(Action::Hit) => {
             let reach = pulse(dt / 0.58);
             let tap = pulse((dt - 0.17) / 0.24);
@@ -144,7 +150,7 @@ fn gesture(now: f32, input: Option<(f32, BlackjackInput)>, collect: Option<f32>)
         }
         Play(Action::Stay) => {
             let t = dt / 0.76;
-            [still, Vec3::new((t - 0.5) * 21.0 - 1.2, 1.2, 2.7) * pulse(t)]
+            [still, Vec3::new((t - 0.5) * 21.0 - 1.2, 1.2, 1.5) * pulse(t)]
         }
         Play(Action::Double) => [Vec3::new(2.1, 3.0, 1.6) * pulse(dt / 0.72), still],
         Play(Action::Split) => {
@@ -180,10 +186,18 @@ fn seated(a: &mut Animator, stage: &TableStage, scale: f32, elapsed: f32, look: 
         let nod = Quat::from_rotation_z(-0.25 * look.x) * Quat::from_rotation_x(0.18 * look.y - 0.15 - 0.16 * glance);
         a.locals[neck].rotation = (parent.inverse() * nod * parent * a.locals[neck].rotation).normalize();
     }
-    // Open hands: keep the native spread, thumb and slight curl, not the lap grip.
+    // The chip hand pinches on the push. On a tap the other fingers
+    // curl out of the way of the index; a high, flat wave stays open.
+    let mut grips = action.map(|v| ((v.y - v.z) * 0.55).clamp(0.0, 1.0));
+    // A small, occasional finger flex while waiting. Never disturb
+    // the planted wrists or add a second signal during a decision.
+    if action == [Vec3::ZERO; 2] {
+        grips = [0.26 * pulse((elapsed % 9.0 - 5.8) / 1.25), 0.18 * pulse((elapsed % 7.3 - 2.4) / 1.0)];
+    }
     for (i, name) in a.skel.names.iter().enumerate() {
-        if name.as_deref().is_some_and(|n| n.contains(" Finger") || n.contains(" Thumb")) {
-            a.locals[i] = a.skel.locals[i];
+        let name = name.as_deref().unwrap_or_default();
+        if name.contains(" Finger") || name.contains(" Thumb") {
+            a.locals[i] = fingers(name, a.skel.locals[i], grips[usize::from(name.contains(" R "))]);
         }
     }
     let units = stage.scale / scale;
@@ -201,7 +215,7 @@ fn seated(a: &mut Animator, stage: &TableStage, scale: f32, elapsed: f32, look: 
         // The heel of the hand crosses the raised rail. Its height scales
         // with the table; the space needed for the palm scales with the rig.
         let wrist = (Vec3::new(side * 9.1, -6.4, 1.22) + offset) * units + Vec3::Z * 3.8;
-        reach(a, bones, middle + wrist - seat, side)?;
+        reach(a, bones, middle + wrist - seat, side, offset)?;
     }
     let game = |p| Vec3::from_array(nvf_play::space::to_game(p));
     let rotation = Quat::from_mat3(&Mat3::from_cols(game(stage.right), game(stage.forward), Vec3::Z)).normalize();
@@ -212,7 +226,7 @@ fn seated(a: &mut Animator, stage: &TableStage, scale: f32, elapsed: f32, look: 
     })
 }
 
-fn reach(a: &mut Animator, [upper, fore, hand]: [usize; 3], target: Vec3, side: f32) -> Option<()> {
+fn reach(a: &mut Animator, [upper, fore, hand]: [usize; 3], target: Vec3, side: f32, offset: Vec3) -> Option<()> {
     let (_, shoulder, s) = a.model_space(upper).to_scale_rotation_translation();
     let (_, elbow, e) = a.model_space(fore).to_scale_rotation_translation();
     let h = Vec3::from(a.model_space(hand).translation);
@@ -227,7 +241,9 @@ fn reach(a: &mut Animator, [upper, fore, hand]: [usize; 3], target: Vec3, side: 
     // Human skeleton: +X along the fingers, +Y into the palm, thumbs on opposite
     // sides of local Z. Turn both hands inwards a little, palms down.
     // Rest the wrist on the lip and angle the fingers down toward the felt.
-    let along = Vec3::new(-0.48 * side, 1.0, -0.31).normalize();
+    // Lead a lateral signal with the fingertips. Flatten on the return,
+    // keeping the existing clearance when the hand rests on the rim.
+    let along = Vec3::new(-0.48 * side + 0.09 * offset.x, 1.0, -0.31 + 0.12 * offset.z).normalize();
     let across = along.cross(Vec3::NEG_Z).normalize();
     // Roll each hand onto its little-finger edge. A flat palm points the
     // tip of the open thumb into the lip even when the wrist clears it.

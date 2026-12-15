@@ -21,6 +21,9 @@ pub struct TableStage {
     /// World units per unit of the menu models.
     pub scale: f32,
     pub eye: Vec3,
+    /// Centre of the card under the dealer's fingers, in counter axes.
+    /// Only populated while picking up or turning a card.
+    pub contact: Option<Vec3>,
 }
 
 impl TableStage {
@@ -32,7 +35,7 @@ impl TableStage {
         let scale = a.matrix3.x_axis.length();
         info!("blackjack stage: player={player:?} dealer={dealer:?} forward={forward:?} right={right:?} scale={scale:.4}");
         let counter = nvf_play::space::to_bevy(a.transform_vector3(Vec3::X).to_array()).normalize_or(forward);
-        Self { active: true, table: None, player, dealer, right, forward, counter, scale, eye: Vec3::ZERO }
+        Self { active: true, table: None, player, dealer, right, forward, counter, scale, eye: Vec3::ZERO, contact: None }
     }
 
     fn offset(&self, right: f32, forward: f32, up: f32) -> Vec3 {

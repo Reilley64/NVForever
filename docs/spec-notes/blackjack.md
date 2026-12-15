@@ -288,6 +288,11 @@ If you sit down before activating the table, the camera, hands, cards and chips
 follow your stool. The dealer stays behind the chip tray. Closing the game
 returns you to the same stool. Standing players still use the default table view.
 
+The dealer reaches before each card leaves the shoe. The fingers follow the
+card's near edge for the push, then release it. The other hand turns the hole
+card. These movements fit inside the existing deal and reveal times. A split
+moves a card already on the felt and does not trigger another reach.
+
 The renderer poses the equipped Courier and uses temporary dressed figures for
 supported dealers and eligible nearby gamblers. They have no AI, inventory, bets
 or cards. Missing outfits or compatible idles can leave a seat empty. Base-game

@@ -4,7 +4,7 @@
 //! Only mask its meshes, and only for frames we have a complete replacement for.
 
 use crate::actors::{self, ActorWorld};
-use crate::blackjack_view::TableStage;
+use crate::blackjack_view::{fingers, TableStage, CATCH, PICKUP, RELEASE};
 use crate::limbs::ActorRig;
 use crate::outfits::{Dressed, Equipment};
 use bevy::prelude::*;
@@ -248,7 +248,8 @@ fn dress(
 // Positions are palm centres in table units. The shoe is on the dealer's left:
 // Deck (6.08, -13.61) relative to Dealer_01 (4.14, 3.45) in the
 // counter's axes (-Y, X). The card slides after the fingers release it.
-const SHOE: Vec3 = Vec3::new(17.06, 1.94, 2.2);
+// The palm sits behind the contact point: four table units of fingers.
+const SHOE: Vec3 = Vec3::new(16.4, 5.6, 2.35);
 const REST: Vec3 = Vec3::new(-6.0, 12.2, 2.0);
 
 fn smooth(t: f32) -> f32 {
@@ -260,7 +261,9 @@ fn smooth(t: f32) -> f32 {
 struct Motion {
     deal: f32,
     leaning: f32,
-    to_player: bool,
+    contact: Option<Vec3>,
+    grip: f32,
+    turn: f32,
     flip: f32,
     sweep: f32,
     across: f32,
@@ -276,16 +279,16 @@ fn motion(shown: &[Shown], reveal: Option<f32>, discard: Option<f32>, paid: Opti
         let t = now - c.since;
         // The arm returns for each card; the shoulders stay forward through
         // an uninterrupted run of cards, then settle back.
-        let release = CARD_SECONDS * 0.34;
-        m.leaning = m.leaning.max(smooth(t / release) * smooth((CARD_SECONDS + 0.28 - t) / 0.28));
+        m.leaning = m.leaning.max(smooth(t / PICKUP) * smooth((CARD_SECONDS + 0.25 - t) / 0.38));
         if t < DEAL_GAP {
-            m.deal = smooth(t / release) * smooth((DEAL_GAP - t) / (DEAL_GAP - release));
-            m.to_player = c.seat != Seat::Dealer;
+            m.deal = smooth(t / PICKUP) * smooth((RELEASE - t) / 0.08);
+            m.grip = smooth((t - 0.06) / 0.08) * smooth((0.25 - t) / 0.07);
         }
     }
     if let Some(t) = reveal {
         let age = now - t;
-        m.flip = smooth(age / (REVEAL_SECONDS * 0.4)) * smooth((REVEAL_SECONDS + 0.24 - age) / 0.31);
+        m.flip = smooth(age / CATCH) * smooth((REVEAL_SECONDS + 0.24 - age) / 0.31);
+        m.turn = smooth((age - CATCH) / 0.13) * smooth((REVEAL_SECONDS - age) / 0.09);
     }
     if let Some(t) = discard {
         let age = now - t;
@@ -305,24 +308,35 @@ struct Pose {
     gaze: Vec3,
     palms: [Vec3; 2],
     roll: f32,
+    grip: [f32; 2],
 }
 
 fn blocking(role: Role, t: f32, m: &Motion) -> Pose {
     let breath = (t * 1.6).sin() * 0.22;
     match role {
         Role::Dealer => {
-            let release = if m.to_player { Vec3::new(10.0, 2.3, 2.6) } else { Vec3::new(9.0, 4.0, 2.0) };
-            let give = Vec3::new(12.9, 12.2, 2.0).lerp(SHOE, m.leaning).lerp(release, m.deal);
-            let flip = REST.lerp(Vec3::new(0.0, 0.5, 2.1), m.flip);
+            // Follow the trailing edge for the peel, not the flight. Keep
+            // the other hand planted until it catches the hole card.
+            let draw = m.contact.map_or(SHOE, |p| p + Vec3::new(-0.65, 3.65, 2.05));
+            let give = Vec3::new(12.9, 12.2, 2.0).lerp(SHOE, m.leaning).lerp(draw, m.deal);
+            let edge = Vec3::new(-0.5, 3.6, 2.05);
+            let turned = edge - Vec3::X * 3.96;
+            let catch = m.contact.map_or(turned, |p| p + edge);
+            let flip = REST.lerp(catch, m.flip);
             let collect = Vec3::new(5.0, 0.7, 1.7).lerp(Vec3::new(15.0, 8.0, 2.0), m.across);
             let lean = (0.78 * m.leaning).max(m.flip).max(m.sweep * (1.0 - m.across));
             let watching = m.leaning.max(m.flip).max(m.sweep);
+            // A short glance at the tray between hands, not a continuous
+            // head oscillation. Lead the shoulders into the next reach.
+            let glance = smooth(((t % 7.7) - 3.0) / 0.4) * smooth((4.3 - t % 7.7) / 0.5);
+            let look = watching.max(0.6 * glance);
             Pose {
                 shoulders: Vec3::new(3.45 + m.leaning - m.flip, 21.5 - 8.5 * lean, 13.3 + breath - 2.8 * lean),
-                facing: Vec3::NEG_Y,
-                gaze: Vec3::new(0.65 * m.player_side * (1.0 - watching) + (t * 0.68).sin() * 0.08 + 0.24 * m.deal, -1.0, -0.13 - 0.55 * watching - 0.2 * m.reaction),
+                facing: Vec3::new(0.10 * (m.leaning - m.flip), -1.0, 0.0).normalize(),
+                gaze: Vec3::new(0.65 * m.player_side * (1.0 - look) + 0.22 * m.leaning - 0.12 * m.flip, -1.0, -0.13 - 0.55 * look - 0.2 * m.reaction),
                 palms: [give.lerp(collect, m.sweep), flip.lerp(Vec3::new(-2.0, 0.5, 2.4), m.sweep)],
-                roll: 0.8 * m.flip,
+                roll: 0.58 * m.turn,
+                grip: [m.grip, m.flip * (1.0 - 0.8 * m.turn)],
             }
         }
         Role::Patron { side, inner } => {
@@ -331,14 +345,28 @@ fn blocking(role: Role, t: f32, m: &Motion) -> Pose {
             let (x, y) = if inner { (7.5, -34.5) } else { (35.0, -11.5) };
             let facing = Vec3::new(-side * x, -y, 0.0).normalize();
             let across = facing.cross(Vec3::Z);
-            let shoulders = Vec3::new(3.45 + x * side, y, 12.7 + breath) + facing * m.reaction;
-            let centre = shoulders + facing * 10.5 - Vec3::Z * 10.8;
+            // Stagger the shift in weight, then lift just the free hand.
+            // The supporting hand stays put even while the shoulders move.
+            let phase = t % 9.0;
+            let shift = smooth((phase - 1.8) / 1.2) * smooth((6.3 - phase) / 1.5);
+            let adjust = smooth((phase - 3.5) / 0.4) * smooth((4.7 - phase) / 0.6);
+            let support = if inner { -side } else { side };
+            let centre = Vec3::new(3.45 + x * side, y, 2.05) + facing * 10.5;
+            let shoulders = centre - facing * (10.5 - shift - m.reaction)
+                + across * (support * (0.45 + shift)) + Vec3::Z * (10.65 + breath - 0.4 * shift);
+            let palm = |sign: f32| {
+                let anchor = centre + across * sign * 3.4;
+                if sign == support { anchor } else {
+                    anchor - facing * (1.25 + adjust) + Vec3::Z * (0.24 + adjust * 0.9 + 0.7 * m.reaction)
+                }
+            };
             Pose {
                 shoulders,
                 facing,
-                gaze: facing + across * (0.21 * (t * 0.53).sin()) - Vec3::Z * (0.32 + 0.23 * m.flip - 0.25 * m.reaction),
-                palms: [centre - across * 3.4, centre + across * 3.4 + Vec3::Z * 1.4 * m.reaction],
+                gaze: facing + across * (support * (0.24 - 0.5 * shift)) - Vec3::Z * (0.27 + 0.18 * m.leaning + 0.23 * m.flip - 0.19 * m.reaction),
+                palms: [palm(-1.0), palm(1.0)],
                 roll: 0.0,
+                grip: if support > 0.0 { [adjust, 0.0] } else { [0.0, adjust] },
             }
         }
     }
@@ -375,30 +403,19 @@ impl Person {
         let clip = &layer.clip.clip;
         layer.phase = (t * clip.frequency / clip.length().max(0.01)).fract();
         self.idle.sample(scratch);
+        let p = blocking(self.role, t, m);
         for &(i, local) in scratch.iter() {
             let name = self.skeleton.names[i].as_deref().unwrap_or_default();
-            // Drop the prop grip, but keep a relaxed thumb and a little
-            // curl in the dealer's fingers instead of a rigid spread.
+            // Discard the KF's prop grip, not the actor's bind pose.
             self.pose[i] = if name.contains(" Finger") || name.contains(" Thumb") {
-                let mut finger = self.skeleton.locals[i];
-                if self.role == Role::Dealer {
-                    let side = if name.contains(" R ") { 1.0 } else { -1.0 };
-                    if name.ends_with(" Thumb1") {
-                        finger.rotation = Quat::from_rotation_y(side * 0.21) * finger.rotation;
-                    } else if name.ends_with(" Finger4") {
-                        finger.rotation = Quat::from_rotation_y(-side * 0.08) * finger.rotation;
-                    } else if name.contains(" Finger") && name.ends_with("1") && !name.ends_with(" Finger1") {
-                        finger.rotate_local_z(0.12);
-                    }
-                }
-                finger
+                let grip = p.grip[usize::from(name.contains(" R "))];
+                fingers(name, self.skeleton.locals[i], grip)
             } else if self.role == Role::Dealer && name.ends_with(" ForeTwist") {
                 self.skeleton.locals[i]
             } else {
                 local
             };
         }
-        let p = blocking(self.role, t, m);
         // Anchor on the sampled shoulders, not the KF's furniture offsets.
         // Keep real arm lengths: the parent's table scale cancels here.
         self.pose[0] = Transform::from_scale(Vec3::splat(self.height / scale));
@@ -506,9 +523,10 @@ fn animate(
         let now = clock.elapsed_secs();
         let mut m = motion(&s.shown, s.reveal, s.discard.as_ref().map(|d| d.0), s.paid.map(|p| p.0), now);
         m.player_side = -stage.forward.dot(stage.counter.cross(Vec3::Y));
+        m.contact = stage.contact;
         let offset = match person.role {
             Role::Dealer => 0.0,
-            Role::Patron { side, .. } => 5.0 + side * 2.0,
+            Role::Patron { side, inner } => 5.0 + side * 2.0 + if inner { 1.7 } else { 0.0 },
         };
         if person.place(stage.scale, now - s.opened + offset, &m, &mut scratch).is_none() {
             continue;
@@ -583,6 +601,36 @@ mod tests {
     }
 
     #[test]
+    fn fingers_drive_the_pickup_but_do_not_chase_the_flying_card() {
+        let cards = [Shown { seat: Seat::Hand(0), index: 0, since: 0.0, card: Card(0) }];
+        let pose = |age, point| {
+            let mut m = motion(&cards, None, None, None, age);
+            m.contact = Some(point);
+            blocking(Role::Dealer, age, &m)
+        };
+        let a = Vec3::new(16.0, 1.0, 0.4);
+        let b = a - Vec3::X * 2.0;
+        let pickup = pose(PICKUP, a);
+        assert!(pickup.grip[0] > 0.99 && pickup.grip[1] == 0.0);
+        assert!((pickup.palms[0] - pose(PICKUP, b).palms[0]).abs_diff_eq(a - b, 1e-4));
+        assert_eq!(pose(RELEASE, a).palms, pose(RELEASE, b).palms);
+        assert_eq!(pose(RELEASE, a).grip, [0.0; 2]);
+        assert_eq!(pose(DEAL_GAP, a).palms[0], SHOE);
+    }
+
+    #[test]
+    fn patrons_shift_against_one_planted_hand() {
+        for side in [-1.0, 1.0] {
+            for inner in [true, false] {
+                let at = |t| blocking(Role::Patron { side, inner }, t, &Motion::default());
+                let (a, b) = (at(0.0), at(4.0));
+                assert!(a.shoulders.distance(b.shoulders) > 1.0);
+                assert_ne!(a.palms[0] == b.palms[0], a.palms[1] == b.palms[1]);
+            }
+        }
+    }
+
+    #[test]
     fn dealer_stays_centred_at_the_tray_without_lunging_sideways() {
         let idle = blocking(Role::Dealer, 0.0, &Motion::default());
         let deal = blocking(Role::Dealer, 0.0, &Motion { leaning: 1.0, deal: 1.0, ..default() });
@@ -600,8 +648,8 @@ mod tests {
         // Human upper arm / forearm / knuckles from the local skeleton.nif;
         // CardTable01's long edge divided by the menu table's is about 2.36.
         let scale = 2.36;
-        let deal = Motion { deal: 1.0, leaning: 1.0, to_player: true, ..default() };
-        let flip = Motion { flip: 1.0, ..default() };
+        let deal = Motion { deal: 1.0, leaning: 1.0, contact: Some(Vec3::new(12.0, 0.0, 0.6)), ..default() };
+        let flip = Motion { flip: 1.0, turn: 1.0, contact: Some(Vec3::new(-3.9, 0.0, 1.6)), ..default() };
         let shoe = Motion { leaning: 1.0, ..default() };
         for (right, motion) in [(false, deal), (false, shoe), (true, flip), (false, Motion::default()), (true, Motion::default())] {
             let p = blocking(Role::Dealer, 0.0, &motion);
