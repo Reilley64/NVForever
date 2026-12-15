@@ -122,8 +122,18 @@
 //! player report's log and warning counts show them without flooding ([`GlitchLog`]).
 //! cpal 0.17 reports underruns from ALSA and JACK only, not WASAPI [observed: cpal 0.17.3
 //! source]: on Windows only the late pulls can show them. The buffer size is rodio's
-//! (about 50 ms, `DeviceSinkBuilder::from_device`) [observed: rodio 0.22.2 source]; it is
-//! left as it is until a report shows underruns.
+//! (about 50 ms, `DeviceSinkBuilder::from_device`) [observed: rodio 0.22.2 source]
+//! except on Linux: prefer supported 48 kHz stereo with a 2048-frame period
+//! request (`NVF_AUDIO_BUFFER_FRAMES=1024` or `512` to experiment). ALSA can round
+//! this and independently buffer more; neither late pulls nor this log measure
+//! the HDMI device's latency [observed: cpal 0.17.3 host/alsa/mod.rs].
+//!
+//! Linux `NVF_AUDIO_SURROUND=1` [design]: for verified 5.1 HDMI speakers only.
+//! Try six channels on the default device, require an active PipeWire map,
+//! otherwise fall back to stereo. Only positioned mono PCM effects use the
+//! speaker pan. The internal eight lanes are two parallel renders (stereo and
+//! FL FR RL RR FC silent-LFE), not a 7.1 output. The second render keeps the
+//! normal stereo material on FL/FR. Both go on through device switches.
 //!
 //! Test aids (no effect unless set):
 //! - `NVF_PLAY_TEST_AUDIO_REOPEN=<seconds>[,...]` drops the device and opens the default
@@ -136,6 +146,9 @@
 //!   zeros); the device opens and reopens as ever. It drives nothing (one of
 //!   `crate::test_aid`'s measuring aids), so the run stays attended and a load's new run
 //!   keeps it. Log at the start: `test aid: muted (sound systems running): …`.
+
+mod pipewire;
+mod preferred;
 
 use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -155,9 +168,18 @@ use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 
 /// How often the watcher looks at the default device (and, with none open, tries to open one).
 pub const POLL: Duration = Duration::from_secs(1);
-/// The run-long mixer's format.
+/// The run-long mixer's ordinary format.
 const RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
+const DUAL: u16 = 8;
+/// For each negotiated stream channel, its index in FL FR RL RR FC LFE.
+type Layout = [usize; 6];
+
+pub(crate) fn surround_requested() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| cfg!(target_os = "linux") && std::env::var("NVF_AUDIO_SURROUND").as_deref() == Ok("1"))
+}
+
 /// Samples the device tap takes from the mixer per lock (an even number keeps the channels
 /// in step).
 const BLOCK: usize = 512;
@@ -339,6 +361,10 @@ impl SoundVolumes {
 /// eased to a new one, never ending (silence when nothing plays).
 struct Gain {
     inner: MixerSource,
+    /// Opt-in: mix only marked PCM into these lanes. Normal files (even
+    /// multichannel ones) still go through the ordinary stereo mixer.
+    spatial: Option<MixerSource>,
+    stereo: [f32; 2],
     volumes: SoundVolumes,
     category: SoundCategory,
     now: f32,
@@ -362,6 +388,8 @@ impl Gain {
         let now = volumes.gain(category);
         Gain {
             inner,
+            spatial: None,
+            stereo: [0.0; 2],
             volumes,
             category,
             now,
@@ -397,12 +425,6 @@ impl Drop for Gain {
     }
 }
 
-/// The most a gain moves per sample ([`VOLUME_EASE`] for the whole way).
-#[inline]
-fn ease_step() -> f32 {
-    1.0 / (VOLUME_EASE.as_secs_f32() * RATE as f32 * CHANNELS as f32)
-}
-
 impl Iterator for Gain {
     type Item = rodio::Sample;
 
@@ -413,17 +435,28 @@ impl Iterator for Gain {
             self.seen_gen = g;
             self.target = self.volumes.gain(self.category);
         }
+        let channels = self.channels().get();
         let diff = self.target - self.now;
-        if diff != 0.0 {
-            let step = ease_step();
+        if diff != 0.0 && (channels == CHANNELS || self.counted == 0) {
+            // One gain for both renders; ordinary stereo eases per sample as before.
+            let steps = if channels == CHANNELS { CHANNELS } else { 1 };
+            let step = 1.0 / (VOLUME_EASE.as_secs_f32() * RATE as f32 * steps as f32);
             self.now += diff.clamp(-step, step);
         }
-        let s = self.inner.next().unwrap_or(0.0);
+        let s = if let Some(spatial) = &mut self.spatial {
+            if self.counted == 0 {
+                self.stereo = std::array::from_fn(|_| self.inner.next().unwrap_or(0.0));
+            }
+            let bed = if self.counted < 4 { self.stereo[self.counted as usize % 2] } else { 0.0 };
+            bed + spatial.next().unwrap_or(0.0)
+        } else {
+            self.inner.next().unwrap_or(0.0)
+        };
         let out = s * self.now;
         self.heard |= s.abs() > HEARD;
         self.audible |= out.abs() > HEARD;
         self.counted += 1;
-        if self.counted == CHANNELS {
+        if self.counted == channels {
             self.heard_pending += u64::from(self.heard);
             self.audible_pending += u64::from(self.audible);
             self.counted = 0;
@@ -443,7 +476,7 @@ impl Source for Gain {
         None
     }
     fn channels(&self) -> rodio::ChannelCount {
-        NonZero::new(CHANNELS).unwrap()
+        NonZero::new(if self.spatial.is_some() { DUAL } else { CHANNELS }).unwrap()
     }
     fn sample_rate(&self) -> rodio::SampleRate {
         NonZero::new(RATE).unwrap()
@@ -681,6 +714,7 @@ pub struct AudioOut {
     mixer: Mixer,
     /// Each category's mixer, in [`SoundCategory::ALL`]'s order, playing into `mixer`.
     categories: [Mixer; 5],
+    spatial: [Option<Mixer>; 5],
     watcher: Sender<Command>,
     stats: Arc<Stats>,
     /// The mix bus the watcher's device (or drain) pulls.
@@ -700,6 +734,18 @@ impl AudioOut {
         &self.categories[c.index()]
     }
 
+    /// Rodio 0.22's Mixer::add consults the queue's format immediately. An
+    /// empty queue would start the eight-lane render with the wrong channels.
+    /// For spatial PCM, connect only after append and setting the controls.
+    fn player(&self, kind: SoundCategory, spatial: bool) -> (Player, Option<(&Mixer, rodio::queue::SourcesQueueOutput)>) {
+        if let Some(mixer) = self.spatial[kind.index()].as_ref().filter(|_| spatial) {
+            let (player, queue) = Player::new();
+            (player, Some((mixer, queue)))
+        } else {
+            (Player::connect_new(self.category_mixer(kind)), None)
+        }
+    }
+
     /// Drops the device and opens the default one again (`why` goes to the log).
     pub fn reopen(&self, why: &'static str) {
         let _ = self.watcher.send(Command::Reopen(why));
@@ -708,16 +754,27 @@ impl AudioOut {
     /// The run-long mixer, its categories' mixers and the bus, with no watcher thread
     /// started (the plugin starts one; the tests pull the bus themselves).
     fn new(volumes: &SoundVolumes) -> (AudioOut, std::sync::mpsc::Receiver<Command>) {
-        let new_mixer = || rodio::mixer::mixer(NonZero::new(CHANNELS).unwrap(), NonZero::new(RATE).unwrap());
-        let (mixer, source) = new_mixer();
+        Self::with_layout(volumes, surround_requested())
+    }
+
+    fn with_layout(volumes: &SoundVolumes, dual: bool) -> (AudioOut, std::sync::mpsc::Receiver<Command>) {
+        let new_mixer = |n| rodio::mixer::mixer(NonZero::new(n).unwrap(), NonZero::new(RATE).unwrap());
+        let (mixer, source) = new_mixer(if dual { DUAL } else { CHANNELS });
+        let mut spatial = [const { None }; 5];
         let categories = SoundCategory::ALL.map(|c| {
-            let (m, s) = new_mixer();
-            mixer.add(Gain::new(s, volumes.clone(), c));
+            let (m, s) = new_mixer(CHANNELS);
+            let mut gain = Gain::new(s, volumes.clone(), c);
+            if dual {
+                let (input, source) = new_mixer(DUAL);
+                spatial[c.index()] = Some(input);
+                gain.spatial = Some(source);
+            }
+            mixer.add(gain);
             m
         });
         let (tx, rx) = channel();
         let bus = Arc::new(Mutex::new(MixBus::new(source)));
-        (AudioOut { mixer, categories, watcher: tx, stats: Arc::new(Stats::default()), bus, muted: false }, rx)
+        (AudioOut { mixer, categories, spatial, watcher: tx, stats: Arc::new(Stats::default()), bus, muted: false }, rx)
     }
 
     #[cfg(test)]
@@ -756,7 +813,7 @@ pub(crate) fn test_output<T: Decodable + Asset>(app: &mut App) {
 enum Command {
     Reopen(&'static str),
     /// The open stream reported an error (sent from cpal's thread).
-    StreamFailed(String),
+    StreamFailed(u64, String),
     /// The open stream reported an error it plays on after (sent from cpal's thread, the
     /// first time only).
     StreamWarned(String),
@@ -827,9 +884,9 @@ struct Stats {
     post_peak: AtomicU32,
     post_over: AtomicU64,
     limited: AtomicU64,
-    /// What the taps handed the output devices ([`Tap`]): the samples and the loudest of
+    /// What the taps handed the output devices ([`Tap`]): frames and the loudest sample of
     /// them (bits as the peaks above), after the mute aid.
-    handed: AtomicU64,
+    handed_frames: AtomicU64,
     handed_peak: AtomicU32,
     /// Underruns the open stream reported (`StreamError::BufferUnderrun`; #7598).
     underruns: AtomicU64,
@@ -891,6 +948,7 @@ fn measure(peak: &mut f32, over: &mut u64, s: f32) {
 pub(crate) struct MixBus {
     source: MixerSource,
     limiter: Limiter,
+    surround: Option<FrameLimiter<6>>,
     /// The right sample of a frame a pull of an odd number of samples stopped inside
     /// (the output pulls whole frames; kept so an odd pull loses nothing).
     carry: Option<f32>,
@@ -898,13 +956,41 @@ pub(crate) struct MixBus {
 
 impl MixBus {
     fn new(source: MixerSource) -> MixBus {
-        MixBus { source, limiter: Limiter::new(), carry: None }
+        let surround = (source.channels().get() == DUAL).then(FrameLimiter::new);
+        MixBus { source, limiter: Limiter::new(), surround, carry: None }
     }
 
-    /// `n` samples of the mix as the output gets them, each to `each`, measured into
-    /// `meter` before the limiter and after it; silence where nothing plays. The mix is
-    /// taken a stereo frame at a time.
-    fn fill(&mut self, n: usize, meter: &mut Meter, mut each: impl FnMut(f32)) {
+    /// `n` stereo samples' worth of time. Both renders have a running linked
+    /// limiter, so changing devices doesn't lose the look-ahead or replay a frame.
+    fn fill(&mut self, n: usize, layout: Option<Layout>, meter: &mut Meter, mut each: impl FnMut(f32)) {
+        if let Some(surround) = &mut self.surround {
+            debug_assert_eq!(n % 2, 0);
+            for _ in 0..n / 2 {
+                let stereo = std::array::from_fn(|_| self.source.next().unwrap_or(0.0));
+                let speakers = std::array::from_fn(|_| self.source.next().unwrap_or(0.0));
+                let (pair, down) = self.limiter.limit(stereo);
+                let (wide, held) = surround.limit(speakers);
+                let (before, after, limited): (&[f32], &[f32], bool) = if layout.is_some() {
+                    (&speakers, &wide, held)
+                } else {
+                    (&stereo, &pair, down)
+                };
+                meter.limited += limited as u64;
+                for (&input, &output) in before.iter().zip(after) {
+                    measure(&mut meter.pre_peak, &mut meter.pre_over, input);
+                    measure(&mut meter.post_peak, &mut meter.post_over, output);
+                }
+                if let Some(order) = layout {
+                    for i in order {
+                        each(wide[i]);
+                    }
+                } else {
+                    each(pair[0]);
+                    each(pair[1]);
+                }
+            }
+            return;
+        }
         let mut left = n;
         if left > 0 {
             if let Some(r) = self.carry.take() {
@@ -947,9 +1033,11 @@ pub const LIMIT_RELEASE: Duration = Duration::from_millis(50);
 /// Room in the limiter's queue of coming peaks: at most `LIMIT_LOOKAHEAD + 2` are held.
 const LIMIT_QUEUE: usize = 256;
 
+pub(crate) type Limiter = FrameLimiter<2>;
+
 /// The output's protection (#2217, module notes) [design]: a look-ahead limiter on the
-/// summed 48 kHz stereo mix, after the categories' and the master's volumes, one gain
-/// for both channels of a frame (so a sound's place in stereo is kept). Each frame `n`
+/// summed 48 kHz mix, after the categories' and the master's volumes, one gain
+/// for every channel of a frame (so a sound's place is kept). Each stereo frame `n`
 /// needs a gain `a[n] = LIMIT_THRESHOLD / max(|left|, |right|)` when its louder sample is
 /// over the threshold, else 1. The frame goes out [`LIMIT_LOOKAHEAD`] (`L`) frames later
 /// at `gain[n] = min(ceiling[n], gain[n-1] + 1 / (48000 × LIMIT_RELEASE))`, where
@@ -967,9 +1055,9 @@ const LIMIT_QUEUE: usize = 256;
 /// as well, so the product's rounding (one f32 step at most) cannot put one over it.
 /// Buffers allocated at creation; per frame a few compares, two multiplies and two
 /// clamps, nothing allocated, no lock, no log.
-pub(crate) struct Limiter {
+pub(crate) struct FrameLimiter<const N: usize> {
     /// The frames on their way out, `L` of them, and where the next goes in.
-    delay: Box<[[f32; 2]]>,
+    delay: Box<[[f32; N]]>,
     pos: usize,
     /// The coming frames that need turning down: (frame number, `a`), a ring.
     queue: Box<[(u32, f32)]>,
@@ -980,15 +1068,22 @@ pub(crate) struct Limiter {
     gain: f32,
 }
 
-impl Limiter {
-    fn new() -> Limiter {
-        Limiter::starting_at(0)
+impl FrameLimiter<2> {
+    fn process(&mut self, l: f32, r: f32) -> (f32, f32, bool) {
+        let ([l, r], limited) = self.limit([l, r]);
+        (l, r, limited)
+    }
+}
+
+impl<const N: usize> FrameLimiter<N> {
+    fn new() -> Self {
+        Self::starting_at(0)
     }
 
     /// A limiter whose first frame is numbered `frame` (the tests' wrap of the numbers).
-    fn starting_at(frame: u32) -> Limiter {
-        Limiter {
-            delay: vec![[0.0; 2]; LIMIT_LOOKAHEAD].into_boxed_slice(),
+    fn starting_at(frame: u32) -> Self {
+        Self {
+            delay: vec![[0.0; N]; LIMIT_LOOKAHEAD].into_boxed_slice(),
             pos: 0,
             queue: vec![(0, 0.0); LIMIT_QUEUE].into_boxed_slice(),
             head: 0,
@@ -1002,13 +1097,12 @@ impl Limiter {
         1.0 / (RATE as f32 * LIMIT_RELEASE.as_secs_f32())
     }
 
-    /// Takes the frame `(l, r)` in and gives out the one [`LIMIT_LOOKAHEAD`] frames before
-    /// it, limited, and whether its gain was below unity.
-    fn process(&mut self, l: f32, r: f32) -> (f32, f32, bool) {
-        let (l, r) = if l.is_finite() && r.is_finite() { (l, r) } else { (0.0, 0.0) };
+    /// The frame [`LIMIT_LOOKAHEAD`] frames ago, limited, and whether its gain was below unity.
+    fn limit(&mut self, frame: [f32; N]) -> ([f32; N], bool) {
+        let frame = if frame.iter().all(|s| s.is_finite()) { frame } else { [0.0; N] };
         let la = LIMIT_LOOKAHEAD as f32;
         let i = self.frame;
-        let peak = l.abs().max(r.abs());
+        let peak = frame.iter().fold(0.0f32, |p, s| p.max(s.abs()));
         if peak > LIMIT_THRESHOLD {
             let a = LIMIT_THRESHOLD / peak;
             // Those behind it that would never be the lowest again go.
@@ -1036,16 +1130,16 @@ impl Limiter {
                 (a + m.wrapping_sub(out) as f32 / la).min(1.0)
             }
         };
-        self.gain = ceiling.min(self.gain + Limiter::release_step());
-        let [ol, or] = std::mem::replace(&mut self.delay[self.pos], [l, r]);
+        self.gain = ceiling.min(self.gain + Self::release_step());
+        let delayed = std::mem::replace(&mut self.delay[self.pos], frame);
         self.pos = (self.pos + 1) % LIMIT_LOOKAHEAD;
         self.frame = i.wrapping_add(1);
         if self.gain < 1.0 {
             // `|x| × gain` can round one f32 step over the threshold; held to it.
             let held = |s: f32| (s * self.gain).clamp(-LIMIT_THRESHOLD, LIMIT_THRESHOLD);
-            (held(ol), held(or), true)
+            (delayed.map(held), true)
         } else {
-            (ol, or, false)
+            (delayed, false)
         }
     }
 }
@@ -1467,12 +1561,12 @@ fn play_queued<T: Decodable + Asset>(
     sources: Res<Assets<T>>,
     (global, split): (Res<GlobalVolume>, Option<Res<SplitSound>>),
     slow: Res<SoundSpeed>,
-    queued: Query<(Entity, &AudioPlayer<T>, &PlaybackSettings, Option<&SoundCategory>, Has<KeepsSpeed>, Has<OwnConversation>), Without<AudioSink>>,
+    queued: Query<(Entity, &AudioPlayer<T>, &PlaybackSettings, Option<&SoundCategory>, Has<KeepsSpeed>, Has<OwnConversation>, Has<crate::sfx::SpatialPcm>), Without<AudioSink>>,
     mut warned: Local<bool>,
     mut commands: Commands,
 ) {
     let Some(out) = out else { return };
-    for (entity, player, settings, category, keeps, own_conversation) in &queued {
+    for (entity, player, settings, category, keeps, own_conversation, spatial) in &queued {
         let Some(source) = sources.get(&player.0) else { continue };
         if settings.spatial && !*warned {
             *warned = true;
@@ -1488,8 +1582,9 @@ fn play_queued<T: Decodable + Asset>(
                 continue;
             }
         };
-        let sink = Player::connect_new(out.category_mixer(category.copied().unwrap_or_default()));
-        let speed = settings.speed * speed_factor(slow.0, category.copied().unwrap_or_default(), keeps);
+        let kind = category.copied().unwrap_or_default();
+        let (sink, pending) = out.player(kind, spatial);
+        let speed = settings.speed * speed_factor(slow.0, kind, keeps);
         let control = StopControl::new(speed);
         // The whole sound, its repeat included, goes through the declick (a stop inside
         // the repeat would let the repeat start it again).
@@ -1513,6 +1608,9 @@ fn play_queued<T: Decodable + Asset>(
         sink.set_volume(Volume::Linear(Some(settings.volume.to_linear() * global.volume.to_linear()).filter(|v| v.is_finite()).unwrap_or(0.0)));
         if settings.paused {
             sink.pause();
+        }
+        if let Some((mixer, queue)) = pending {
+            mixer.add(queue);
         }
         let mut e = commands.entity(entity);
         match settings.mode {
@@ -1631,11 +1729,18 @@ struct Tap {
     buf: Vec<f32>,
     pos: usize,
     late: LateWatch,
+    layout: Option<Layout>,
 }
 
 impl Tap {
+    #[cfg(test)]
     fn new(shared: Arc<Mutex<MixBus>>, stats: Arc<Stats>, muted: bool, buffer: Option<Duration>) -> Tap {
-        Tap { shared, stats, muted, buf: Vec::with_capacity(BLOCK), pos: 0, late: LateWatch::new(buffer) }
+        Self::with_layout(shared, stats, muted, buffer, None)
+    }
+
+    fn with_layout(shared: Arc<Mutex<MixBus>>, stats: Arc<Stats>, muted: bool, buffer: Option<Duration>, layout: Option<Layout>) -> Tap {
+        let capacity = if layout.is_some() { BLOCK * 3 } else { BLOCK };
+        Tap { shared, stats, muted, buf: Vec::with_capacity(capacity), pos: 0, late: LateWatch::new(buffer), layout }
     }
 }
 
@@ -1674,10 +1779,10 @@ impl Iterator for Tap {
             if self.late.pull(Instant::now()) {
                 self.stats.late.fetch_add(1, Ordering::Relaxed);
             }
-            pull(&self.shared, &self.stats, BLOCK, |s| self.buf.push(if muted { 0.0 } else { s }));
+            pull_layout(&self.shared, &self.stats, BLOCK, self.layout, |s| self.buf.push(if muted { 0.0 } else { s }));
             // What the device gets, measured where it leaves the game.
             let peak = self.buf.iter().fold(0.0f32, |p, s| p.max(s.abs()));
-            self.stats.handed.fetch_add(self.buf.len() as u64, Ordering::Relaxed);
+            self.stats.handed_frames.fetch_add((BLOCK / 2) as u64, Ordering::Relaxed);
             self.stats.handed_peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
             self.pos = 0;
         }
@@ -1691,7 +1796,7 @@ impl Source for Tap {
         None
     }
     fn channels(&self) -> rodio::ChannelCount {
-        NonZero::new(CHANNELS).unwrap()
+        NonZero::new(if self.layout.is_some() { 6 } else { CHANNELS }).unwrap()
     }
     fn sample_rate(&self) -> rodio::SampleRate {
         NonZero::new(RATE).unwrap()
@@ -1705,8 +1810,12 @@ impl Source for Tap {
 /// tap and the drain without a device alike, so both are measured the same way. The
 /// block's measurements are published once, after the lock is let go.
 fn pull(shared: &Mutex<MixBus>, stats: &Stats, n: usize, each: impl FnMut(f32)) {
+    pull_layout(shared, stats, n, None, each);
+}
+
+fn pull_layout(shared: &Mutex<MixBus>, stats: &Stats, n: usize, layout: Option<Layout>, each: impl FnMut(f32)) {
     let mut meter = Meter::default();
-    shared.lock().unwrap_or_else(|e| e.into_inner()).fill(n, &mut meter, each);
+    shared.lock().unwrap_or_else(|e| e.into_inner()).fill(n, layout, &mut meter, each);
     stats.frames.fetch_add((n / CHANNELS as usize) as u64, Ordering::Relaxed);
     stats.publish(&meter);
 }
@@ -1722,7 +1831,14 @@ fn device_name(device: &rodio::cpal::Device) -> String {
 
 /// Opens the default output device, else the first other one that opens, and taps the mixer
 /// (muted with [`MUTE_AID`]: [`Tap`]).
-fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>, muted: bool) -> Result<MixerDeviceSink, String> {
+fn open(
+    shared: &Arc<Mutex<MixBus>>,
+    tx: &Sender<Command>,
+    stats: &Arc<Stats>,
+    muted: bool,
+    prefer: bool,
+    surround: bool,
+) -> Result<Opened, String> {
     let host = rodio::cpal::default_host();
     let mut candidates: Vec<rodio::cpal::Device> = host.default_output_device().into_iter().collect();
     let default = candidates.first().and_then(|d| d.id().ok());
@@ -1732,46 +1848,92 @@ fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>, m
     let mut first_err = None;
     for device in candidates {
         let name = device_name(&device);
-        let tx = tx.clone();
-        let counts = stats.clone();
-        let mut warned = false;
-        let opened = DeviceSinkBuilder::from_device(device).and_then(|b| {
-            b.with_error_callback(move |e: rodio::cpal::StreamError| match stream_error_action(&e) {
-                StreamErrorAction::Count => {
-                    counts.underruns.fetch_add(1, Ordering::Relaxed);
+        let want_six = surround && default.is_some() && device.id().ok() == default;
+        let plans = if cfg!(target_os = "linux") && prefer {
+            let frames = preferred::period(std::env::var("NVF_AUDIO_BUFFER_FRAMES").ok().as_deref());
+            preferred::configs(device.supported_output_configs().into_iter().flatten(), want_six, frames)
+        } else {
+            Vec::new()
+        };
+        let mut map_rejected = false;
+        for plan in plans.into_iter().map(Some).chain(std::iter::once(None)) {
+            let six = plan.as_ref().is_some_and(|(c, _)| c.channels() == 6);
+            if six && map_rejected {
+                continue;
+            }
+            let builder = match plan {
+                Some((config, frames)) => Ok(DeviceSinkBuilder::default()
+                    .with_device(device.clone())
+                    .with_supported_config(&config)
+                    .with_buffer_size(rodio::cpal::BufferSize::Fixed(frames))),
+                None => DeviceSinkBuilder::from_device(device.clone()),
+            };
+            // A rejected silent probe may still have queued an error. It must
+            // not tear down the working fallback stream.
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let tx = tx.clone();
+            let counts = stats.clone();
+            let mut warned = false;
+            let opened = builder.and_then(|b| {
+                b.with_error_callback(move |e: rodio::cpal::StreamError| match stream_error_action(&e) {
+                    StreamErrorAction::Count => {
+                        counts.underruns.fetch_add(1, Ordering::Relaxed);
+                    }
+                    StreamErrorAction::Warn if warned => {}
+                    StreamErrorAction::Warn => {
+                        warned = true;
+                        let _ = tx.send(Command::StreamWarned(e.to_string()));
+                    }
+                    StreamErrorAction::Reopen => {
+                        let _ = tx.send(Command::StreamFailed(id, e.to_string()));
+                    }
+                })
+                .open_stream()
+            });
+            let mut sink = match opened {
+                Ok(sink) => sink,
+                Err(e) => {
+                    first_err.get_or_insert_with(|| format!("{name}: {e}"));
+                    continue;
                 }
-                StreamErrorAction::Warn if warned => {}
-                StreamErrorAction::Warn => {
-                    warned = true;
-                    let _ = tx.send(Command::StreamWarned(e.to_string()));
-                }
-                StreamErrorAction::Reopen => {
-                    let _ = tx.send(Command::StreamFailed(e.to_string()));
-                }
-            })
-            .open_stream()
-        });
-        match opened {
-            Ok(mut sink) => {
-                sink.log_on_drop(false);
-                let config = sink.config();
-                let buffer = match config.buffer_size() {
-                    rodio::cpal::BufferSize::Fixed(frames) => Some(*frames),
-                    rodio::cpal::BufferSize::Default => None,
+            };
+            sink.log_on_drop(false);
+            let layout = if six {
+                let Some(order) = pipewire::active_layout() else {
+                    map_rejected = true;
+                    continue;
                 };
-                let lasts = buffer.map(|f| Duration::from_secs_f64(f as f64 / config.sample_rate().get() as f64));
-                info!("audio output: opened {name} ({} Hz, {} ch, {})", config.sample_rate(), config.channel_count(), buffer_text(buffer, lasts));
-                sink.mixer().add(Tap::new(shared.clone(), stats.clone(), muted, lasts));
-                stats.opens.fetch_add(1, Ordering::Relaxed);
-                stats.frames_at_open.store(stats.frames.load(Ordering::Relaxed), Ordering::Relaxed);
-                return Ok(sink);
+                Some(order)
+            } else {
+                None
+            };
+            let config = sink.config();
+            let buffer = match config.buffer_size() {
+                rodio::cpal::BufferSize::Fixed(frames) => Some(*frames),
+                rodio::cpal::BufferSize::Default => None,
+            };
+            let lasts = buffer.map(|f| Duration::from_secs_f64(f as f64 / config.sample_rate().get() as f64));
+            info!("audio output: opened {name} ({} Hz, {} ch, {})", config.sample_rate(), config.channel_count(), buffer_text(buffer, lasts));
+            if let Some(order) = layout {
+                let names = order.map(|i| ["FL", "FR", "RL", "RR", "FC", "LFE"][i]);
+                info!("audio output: PipeWire HDMI spatial PCM, stream order {} (LFE silent)", names.join(" "));
+            } else if surround_requested() {
+                info!("audio output: no verified 48 kHz HDMI 5.1 route; stereo mix");
             }
-            Err(e) => {
-                first_err.get_or_insert(format!("{name}: {e}"));
-            }
+            sink.mixer().add(Tap::with_layout(shared.clone(), stats.clone(), muted, lasts, layout));
+            stats.opens.fetch_add(1, Ordering::Relaxed);
+            stats.frames_at_open.store(stats.frames.load(Ordering::Relaxed), Ordering::Relaxed);
+            return Ok(Opened { _sink: sink, id, layout });
         }
     }
     Err(first_err.unwrap_or_else(|| "no output device".into()))
+}
+
+struct Opened {
+    _sink: MixerDeviceSink,
+    id: u64,
+    layout: Option<Layout>,
 }
 
 /// The opened line's buffer size: frames asked for and how long they last.
@@ -1822,7 +1984,8 @@ impl GlitchLog {
 
 /// The watcher thread: owns the device, reopens it on a change, drains the mixer without one.
 fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx: Sender<Command>, stats: Arc<Stats>, muted: bool) {
-    let mut device: Option<MixerDeviceSink> = None;
+    let mut device: Option<Opened> = None;
+    let mut surround = surround_requested();
     let mut last_default = default_id();
     let mut next_poll = Instant::now();
     let mut last_drain = Instant::now();
@@ -1835,11 +1998,11 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
         let wait = if device.is_some() { next_poll.saturating_duration_since(Instant::now()) } else { DRAIN_STEP };
         match rx.recv_timeout(wait) {
             Ok(Command::Reopen(why)) => {
+                surround = surround_requested();
                 streak.reset();
                 reason = Some(why.to_string());
             }
-            // A stale error from a device already dropped would be harmless: reopening is cheap.
-            Ok(Command::StreamFailed(e)) if device.is_some() => {
+            Ok(Command::StreamFailed(id, e)) if device.as_ref().is_some_and(|d| d.id == id) => {
                 if streak.failed(opened_at.elapsed()) {
                     reason = Some(format!("the stream stopped: {e}"));
                 } else {
@@ -1853,7 +2016,7 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
                 }
             }
             Ok(Command::StreamWarned(e)) => warn!("audio output: the device reported ({e}); only timing information, the stream plays on"),
-            Ok(Command::StreamFailed(_)) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Command::StreamFailed(..)) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         let now = Instant::now();
@@ -1873,7 +2036,16 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
                 last_default = current;
                 if last_default.is_some() && reason.is_none() {
                     streak.reset();
+                    surround = surround_requested();
                     reason = Some("the default output device changed".into());
+                }
+            }
+            if let Some(order) = device.as_ref().and_then(|d| d.layout) {
+                if reason.is_none() && pipewire::active_layout() != Some(order) {
+                    // Fail closed until an explicit reopen or a new default,
+                    // rather than oscillating between layouts on every poll.
+                    surround = false;
+                    reason = Some("the verified HDMI channel map went away".into());
                 }
             }
             if device.is_none() && reason.is_none() && !streak.given_up {
@@ -1888,7 +2060,9 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
         // The old stream goes first: one tap pulls the mixer at a time.
         device = None;
         last_drain = Instant::now();
-        match open(&shared, &tx, &stats, muted) {
+        // A preferred format that opens but immediately fails must not
+        // exhaust the whole failure streak before the old default gets a turn.
+        match open(&shared, &tx, &stats, muted, streak.count < 2, surround) {
             Ok(d) => {
                 device = Some(d);
                 opened_at = Instant::now();
@@ -1942,10 +2116,10 @@ fn report(mut exit: MessageReader<AppExit>, out: Res<AudioOut>, volumes: Res<Sou
             "audio mix: pre peak {:.9}, {} samples over full scale; post peak {:.9}, {} samples over full scale; {} frames limited",
             m.pre_peak, m.pre_over, m.post_peak, m.post_over, m.limited
         );
-        let handed = s.handed.load(Ordering::Relaxed);
+        let handed = s.handed_frames.load(Ordering::Relaxed);
         info!(
             "audio output: the device got {:.1} s, peak {:.9}{}",
-            (handed / CHANNELS as u64) as f64 / RATE as f64,
+            handed as f64 / RATE as f64,
             f32::from_bits(s.handed_peak.load(Ordering::Relaxed)),
             if out.muted { " (muted: NVF_PLAY_TEST_MUTE)" } else { "" }
         );
@@ -2239,6 +2413,46 @@ mod tests {
     }
 
     #[test]
+    fn surround_tap_keeps_music_in_front_and_falls_back_without_losing_frames() {
+        let volumes = SoundVolumes::default();
+        volumes.set(SoundCategory::Music, 1.0);
+        let (out, _rx) = AudioOut::with_layout(&volumes, true);
+        let frames = BLOCK * 2;
+        let source = |ch, data| SamplesBuffer::new(NonZero::new(ch).unwrap(), NonZero::new(RATE).unwrap(), data);
+        out.category_mixer(SoundCategory::Music).add(source(2, [0.125, -0.125].repeat(frames)));
+        let (player, pending) = out.player(SoundCategory::Effects, true);
+        let samples = [0.25, 0.25, 0.0, 0.0, 0.5, 0.25, 0.0, 0.0].repeat(frames);
+        player.append(SamplesBuffer::new(NonZero::new(DUAL).unwrap(), NonZero::new(22050).unwrap(), samples));
+        let (mixer, queue) = pending.unwrap();
+        mixer.add(queue);
+        let order = [0, 1, 4, 5, 2, 3];
+        let tap = |layout| Tap::with_layout(out.bus.clone(), out.stats.clone(), false, None, layout);
+        assert_eq!(tap(Some(order)).channels().get(), 6);
+        let wide: Vec<_> = tap(Some(order)).take(BLOCK * 3).collect();
+        assert!(wide[..LIMIT_LOOKAHEAD * 6].iter().all(|&v| v == 0.0));
+        for frame in wide[LIMIT_LOOKAHEAD * 6..].as_chunks::<6>().0 {
+            assert_eq!(frame, &[0.125, -0.125, 0.0, 0.0, 0.5, 0.25]);
+        }
+        let stereo: Vec<_> = tap(None).take(BLOCK).collect();
+        assert_eq!(stereo, [0.375, 0.125].repeat(BLOCK / 2));
+        assert_eq!(out.stats.frames.load(Ordering::Relaxed), BLOCK as u64);
+        assert_eq!(out.stats.handed_frames.load(Ordering::Relaxed), BLOCK as u64);
+    }
+
+    #[test]
+    fn a_rear_peak_limits_the_entire_speaker_frame_together() {
+        let mut limiter = FrameLimiter::<6>::new();
+        let input = [0.5, 0.25, -2.0, 0.25, 1.0, 0.0];
+        limiter.limit(input);
+        let mut out = ([0.0; 6], false);
+        for _ in 0..LIMIT_LOOKAHEAD {
+            out = limiter.limit([0.0; 6]);
+        }
+        assert!(out.1);
+        assert_eq!(out.0, input.map(|s| s * (LIMIT_THRESHOLD / 2.0)));
+    }
+
+    #[test]
     fn reopening_preserves_the_mix_bus() {
         let samples = known_mix();
         let shared = Arc::new(bus_of(&samples));
@@ -2283,11 +2497,11 @@ mod tests {
         assert_eq!(muted_stats.frames.load(Ordering::Relaxed), heard_stats.frames.load(Ordering::Relaxed));
         // The report's `the device got` line: the samples handed and their peak, the heard
         // mix's without the aid, 0 with it.
-        let handed = |s: &Stats| (s.handed.load(Ordering::Relaxed), f32::from_bits(s.handed_peak.load(Ordering::Relaxed)));
+        let handed = |s: &Stats| (s.handed_frames.load(Ordering::Relaxed), f32::from_bits(s.handed_peak.load(Ordering::Relaxed)));
         let peak = heard.iter().fold(0.0f32, |p, s| p.max(s.abs()));
-        assert_eq!(handed(&heard_stats), (2 * BLOCK as u64, peak));
+        assert_eq!(handed(&heard_stats), (BLOCK as u64, peak));
         assert!(peak > 0.5 && peak <= LIMIT_THRESHOLD);
-        assert_eq!(handed(&muted_stats), (2 * BLOCK as u64, 0.0));
+        assert_eq!(handed(&muted_stats), (BLOCK as u64, 0.0));
         // Only `1` mutes: a scenario that is to be heard sets `0`.
         assert!(mutes(Some("1")) && mutes(Some(" 1 ")));
         assert!(!mutes(None) && !mutes(Some("0")) && !mutes(Some("")));

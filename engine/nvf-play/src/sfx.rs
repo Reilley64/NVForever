@@ -106,6 +106,8 @@
 //!
 //! [`SfxSettings`] turns them off (`nvforever --no-sound`) and sets the volume.
 
+mod surround;
+
 use crate::player::Player;
 use crate::reverb::{Preset, Reverb, RoomSend};
 use crate::voice_filter::VoiceFilter;
@@ -417,9 +419,14 @@ pub fn heard_gain(s: &Sound, eye: [f32; 3], second: Option<&SecondListener>, at:
 /// The left and right gains ([`pan_gains`]) of a sound at `at` for the nearer listener:
 /// the player (`eye`, `heading`), or the [`SecondListener`] when it is nearer.
 pub fn heard_pan(eye: [f32; 3], heading: f32, second: Option<&SecondListener>, at: [f32; 3]) -> [f32; 2] {
+    let ear = nearest_ear(eye, heading, second, at);
+    pan_gains(ear.eye, ear.heading, at)
+}
+
+fn nearest_ear(eye: [f32; 3], heading: f32, second: Option<&SecondListener>, at: [f32; 3]) -> Ear {
     match SecondListener::ear(second) {
-        Some(e) if eye_distance(e.eye, at) < eye_distance(eye, at) => pan_gains(e.eye, e.heading, at),
-        _ => pan_gains(eye, heading, at),
+        Some(e) if eye_distance(e.eye, at) < eye_distance(eye, at) => e,
+        _ => Ear { eye, heading },
     }
 }
 
@@ -467,7 +474,7 @@ struct SoundControlsInner {
 /// Left/right gains and extended lock-free acoustic controls shared with the audio thread
 /// while a sound plays (`SoundControls` alias).
 #[derive(Clone, Debug)]
-pub struct Pan(Arc<SoundControlsInner>);
+pub struct Pan(Arc<SoundControlsInner>, Option<surround::Speakers>);
 
 /// Alias highlighting the unified lock-free per-sound controls (`Phase 3.1A`).
 pub type SoundControls = Pan;
@@ -483,7 +490,7 @@ impl Pan {
             gain_db_packed: AtomicU64::new(pack_control_pair(0.0, 0)),
             lowpass_packed: AtomicU64::new(pack_control_pair(0.0, 0)),
             fade_stop_ms: AtomicU32::new(0),
-        }))
+        }), None)
     }
 
     /// Centered unity gains (`[1.0, 1.0]`) with neutral controls.
@@ -595,6 +602,15 @@ pub struct SoundAt {
 }
 
 impl SoundAt {
+    fn place(&self, eye: [f32; 3], heading: f32, second: Option<&SecondListener>) {
+        let ear = nearest_ear(eye, heading, second, self.at);
+        let stereo = pan_gains(ear.eye, ear.heading, self.at);
+        if let Some(speakers) = &self.pan.1 {
+            speakers.place(ear.eye, ear.heading, self.at, stereo);
+        }
+        self.pan.set(stereo);
+    }
+
     /// A sound at `at`, panned for the nearer listener as it is now ([`heard_pan`];
     /// centred without a player).
     pub fn new(at: [f32; 3], player: Option<&Player>, second: Option<&SecondListener>) -> SoundAt {
@@ -889,15 +905,19 @@ fn pan_frame(frame: impl Iterator<Item = Sample>, channels: usize, pan: &Pan, ea
     if let Some(f) = filter {
         m = f.run(m);
     }
+    let m = controlled_mono(m, pan, ease, fade_gain);
+    let [l, r] = ease.next(pan.get());
+    Some((m * l, m * r))
+}
+
+fn controlled_mono(m: Sample, pan: &Pan, ease: &mut PanEase, fade_gain: f32) -> Sample {
     let (muffle_target, muffle_ease_ms) = pan.muffle_eased();
     let m = ease.muffled(m, muffle_target, muffle_ease_ms);
     let (lp_target, lp_ease_ms) = pan.lowpass_hz_eased();
     let m = ease.secondary_lowpass(m, lp_target, lp_ease_ms);
     let (gain_db, gain_ease_ms) = pan.gain_db_eased();
     let m = ease.gain_trim(m, gain_db, gain_ease_ms);
-    let m = if fade_gain == 1.0 { m } else { m * fade_gain };
-    let [l, r] = ease.next(pan.get());
-    Some((m * l, m * r))
+    if fade_gain == 1.0 { m } else { m * fade_gain }
 }
 
 /// Another module's sound played at a place: its source, mixed to one channel and
@@ -1081,8 +1101,21 @@ impl PcmSound {
     }
 }
 
+/// Only our own dual-render PCM goes into the positional submix. An arbitrary
+/// file with the same channel count must never be treated as speaker data.
+#[derive(Component)]
+pub(crate) struct SpatialPcm;
+
+#[derive(Default)]
+struct SpatialFrame {
+    gains: Option<[f32; 5]>,
+    samples: [f32; 8],
+    pos: usize,
+}
+
 pub struct PcmDecoder {
     sound: PcmSound,
+    spatial: Option<SpatialFrame>,
     at: usize,
     /// The gains a placed sound has reached ([`PanEase`]).
     ease: PanEase,
@@ -1108,6 +1141,42 @@ impl PcmDecoder {
         }
     }
 
+    /// A single filtered mono sample drives both the original stereo pan and
+    /// the speaker pan. Keep the original reverb send and stereo reflections,
+    /// even when the dry sound is behind us. Nothing is decoded twice.
+    fn spatial_sample(&mut self) -> Option<Sample> {
+        if self.spatial.as_ref()?.pos == 0 {
+            self.wrap();
+            let pan = self.sound.pan.as_ref()?;
+            let frame = self.spatial.as_mut()?;
+            if let Some(&x) = self.sound.samples.get(self.at) {
+                self.at += 1;
+                let fade = self.ease.fade_stop_gain(pan.fade_stop_ms())?;
+                let m = controlled_mono(x, pan, &mut self.ease, fade);
+                let [l, r] = self.ease.next(pan.get()).map(|v| v * m);
+                let gains = pan.1.as_ref()?.eased(frame.gains, self.ease.step);
+                frame.gains = Some(gains);
+                let [fl, fr, rl, rr, fc] = gains.map(|v| v * m);
+                let (wl, wr) = self.reverb.as_mut().map_or((0.0, 0.0), |rv| {
+                    let (target, ms) = pan.send_eased();
+                    let send = self.ease.live_send(target, ms, rv.initial_send()).unwrap_or(rv.initial_send());
+                    rv.reflections(l, r, send)
+                });
+                frame.samples = [l + wl, r + wr, fl + wl, fr + wr, rl, rr, fc, 0.0];
+            } else {
+                if pan.fade_stop_ms() > 0 {
+                    return None;
+                }
+                let (l, r) = self.reverb.as_mut()?.tail()?;
+                frame.samples = [l, r, l, r, 0.0, 0.0, 0.0, 0.0];
+            }
+        }
+        let frame = self.spatial.as_mut()?;
+        let sample = frame.samples[frame.pos];
+        frame.pos = (frame.pos + 1) % frame.samples.len();
+        Some(sample)
+    }
+
     /// The next frame as a stereo pair (panned, or a mono sound on both ears, or the
     /// first two channels); `None` at the end.
     fn stereo_frame(&mut self) -> Option<(Sample, Sample)> {
@@ -1127,6 +1196,9 @@ impl Iterator for PcmDecoder {
     type Item = Sample;
 
     fn next(&mut self) -> Option<Sample> {
+        if self.spatial.is_some() {
+            return self.spatial_sample();
+        }
         if self.sound.pan.is_none() && self.reverb.is_none() {
             self.wrap();
             let s = self.sound.samples.get(self.at).copied();
@@ -1149,7 +1221,7 @@ impl Source for PcmDecoder {
     }
 
     fn channels(&self) -> ChannelCount {
-        let c = if self.sound.pan.is_some() || self.reverb.is_some() { 2 } else { self.sound.channels };
+        let c = if self.spatial.is_some() { 8 } else if self.sound.pan.is_some() || self.reverb.is_some() { 2 } else { self.sound.channels };
         NonZero::new(c).unwrap_or(NonZero::<u16>::MIN)
     }
 
@@ -1171,7 +1243,8 @@ impl Decodable for PcmSound {
 
     fn decoder(&self) -> PcmDecoder {
         let reverb = self.reverb.as_ref().map(|p| p.reverb(self.rate));
-        PcmDecoder { sound: self.clone(), at: 0, ease: PanEase::new(self.rate), right: None, reverb }
+        let spatial = (self.channels == 1 && self.pan.as_ref().is_some_and(|p| p.1.is_some())).then(SpatialFrame::default);
+        PcmDecoder { sound: self.clone(), spatial, at: 0, ease: PanEase::new(self.rate), right: None, reverb }
     }
 }
 
@@ -2679,7 +2752,7 @@ pub fn pan_sounds(player: Option<Res<Player>>, second: Option<Res<SecondListener
     let Some(p) = player else { return };
     let (eye, heading, second) = (p.eye(), p.heading, second.as_deref());
     for s in &sounds {
-        s.pan.set(heard_pan(eye, heading, second, s.at));
+        s.place(eye, heading, second);
     }
 }
 
@@ -3031,9 +3104,17 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
     let own = |pcm: PcmSound, pan: Option<Pan>, reverb: Option<RoomSend>| PcmSound { pan, reverb, ..pcm };
     let (mut e, tracked_controls) = match (placed, out.assets.get(&handle).cloned()) {
         // This playing's own asset: the samples are shared, the pan and reverb are its own.
-        (Some(placed), Some(pcm)) => {
+        (Some(mut placed), Some(pcm)) => {
+            // Dialogue, radio, streaming ambience and interface sounds keep
+            // their own (sometimes filtered) stereo routes.
+            if !interface && pcm.channels == 1 && crate::audio_out::surround_requested() && !s.has("Menu Sound") {
+                placed.pan.1 = Some(surround::Speakers::new());
+                if let Some(p) = out.player {
+                    placed.place(p.eye(), p.heading, out.second);
+                }
+            }
             let ctrl = placed.pan.clone();
-            let cmd = out.commands.spawn((
+            let mut cmd = out.commands.spawn((
                 AudioPlayer::<PcmSound>(out.assets.add(own(pcm, Some(ctrl.clone()), reverb))),
                 playback,
                 placed,
@@ -3041,6 +3122,9 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
                 category,
                 crate::audio_decide::SoundEntityId(sound_id),
             ));
+            if ctrl.1.is_some() {
+                cmd.insert(SpatialPcm);
+            }
             (cmd, Some(ctrl))
         }
         (None, Some(pcm)) if reverb.is_some() || needs_controls => {
@@ -3534,6 +3618,36 @@ mod tests {
         // A panned sound keeps its pan in the dry part.
         let panned = PcmSound { pan: Some(Pan::new([1.0, 0.5])), ..mono };
         assert_eq!(&panned.decoder().collect::<Vec<_>>()[..2], &[0.5, 0.25]);
+    }
+
+    #[test]
+    fn spatial_pcm_keeps_stereo_muffle_and_room_tail_and_uses_the_nearer_listener() {
+        let at = [0.0, 100.0, 0.0];
+        let mut placed = SoundAt::new(at, None, None);
+        placed.pan.1 = Some(surround::Speakers::new());
+        let second = SecondListener(Some(Ear { eye: [0.0, 110.0, 0.0], heading: 0.0 }));
+        placed.place([0.0; 3], 0.0, Some(&second));
+        placed.pan.set_muffle(0.5);
+        placed.pan.set_send(Some(0.4), 0);
+        placed.pan.set_lowpass_hz(Some(8000.0), 0);
+        placed.pan.set_gain_db(1.0, 0);
+        let mut pcm = PcmSound::from_samples(vec![0.5, -0.4, 0.2], 1, 22050);
+        pcm.pan = Some(placed.pan);
+        pcm.reverb = crate::reverb::preset(Some("Small Room")).map(RoomSend::full);
+        let wide: Vec<_> = pcm.decoder().collect();
+        pcm.pan.as_mut().unwrap().1 = None;
+        let stereo: Vec<_> = pcm.decoder().collect();
+        assert_eq!(wide.len(), stereo.len() * 4);
+        assert_eq!(&wide[2..4], &[0.0; 2]);
+        assert!(wide[4] > 0.3 && wide[5] > 0.3);
+        for (i, (frame, pair)) in wide.as_chunks::<8>().0.iter().zip(stereo.as_chunks::<2>().0).enumerate() {
+            assert_eq!(&frame[..2], pair);
+            assert_eq!(frame[7], 0.0);
+            if i >= 3 {
+                assert_eq!(&frame[2..4], pair);
+                assert_eq!(&frame[4..], &[0.0; 4]);
+            }
+        }
     }
 
     #[test]

@@ -566,14 +566,19 @@ impl Reverb {
 
     /// One frame: the dry frame with its reflections and reverb.
     pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let (wl, wr) = self.wet(0.5 * (l + r) * self.send);
+        let (wl, wr) = self.reflections(l, r, self.send);
         (l + wl, r + wr)
+    }
+
+    /// Wet stereo pair for positioned mono PCM, without duplicating the dry signal.
+    pub(crate) fn reflections(&mut self, l: f32, r: f32, send: f32) -> (f32, f32) {
+        let s = if send.is_finite() { send.clamp(0.0, 2.0) } else { self.send };
+        self.wet(0.5 * (l + r) * s)
     }
 
     /// One frame with a live lock-free wet send override (`0.0..=2.0`).
     pub fn process_with_send(&mut self, l: f32, r: f32, send: f32) -> (f32, f32) {
-        let s = if send.is_finite() { send.clamp(0.0, 2.0) } else { self.send };
-        let (wl, wr) = self.wet(0.5 * (l + r) * s);
+        let (wl, wr) = self.reflections(l, r, send);
         (l + wl, r + wr)
     }
 
