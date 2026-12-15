@@ -576,13 +576,17 @@ pub fn stream(
     // Before the start square is in (or behind a loading screen) cells are drawn whole in
     // the frame they load, as before; after it, over frames within a time budget, hidden
     // until all their references are in, then faded in (module docs of `CellSpawn`).
+    let urgent = !streamer.loaded.contains_key(&centre);
+    let stagger = paced && pace.stagger(StreamQueue::Cells, urgent);
     let deadline = frame_start + if paced {
-        // The player's own cell is never discretionary (see `cell_priority`).
-        pace.queued_time(StreamQueue::Cells, SPAWN_BUDGET, streamer.ahead.spawn_pending, !streamer.loaded.contains_key(&centre))
+        let slice = pace.queued_time(StreamQueue::Cells, SPAWN_BUDGET, streamer.ahead.spawn_pending, urgent);
+        // The deadline only sees command creation. Applying those commands
+        // and extracting new meshes cost the following schedules too.
+        if stagger { slice.min(std::time::Duration::from_micros(250)) } else { slice }
     } else {
         LOADING_SCREEN_FRAME
     };
-    let frame = CellFrame { start: frame_start, deadline, budgeted: paced, behind_screen, pool_start, pool_travel };
+    let frame = CellFrame { start: frame_start, deadline, budgeted: paced, stagger, behind_screen, pool_start, pool_travel };
     let radius = streamer.radius;
     stream_cells(&mut commands, &world, &mut streamer, root, (centre, radius), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
     if paced {
@@ -601,6 +605,7 @@ struct CellFrame {
     start: std::time::Instant,
     deadline: std::time::Instant,
     budgeted: bool,
+    stagger: bool,
     behind_screen: bool,
     pool_start: bool,
     pool_travel: bool,
@@ -630,7 +635,14 @@ fn stream_cells(
     emittance: &mut crate::emittance::EmittanceState,
     actors: &mut Option<ActorDraw<'_, '_>>,
 ) {
-    let CellFrame { start: frame_start, deadline, budgeted, behind_screen, pool_start, pool_travel } = frame;
+    let CellFrame { start: frame_start, deadline, budgeted, stagger, behind_screen, pool_start, pool_travel } = frame;
+    if !budgeted || behind_screen {
+        streamer.ahead.next_far = None;
+    } else if stagger && streamer.centre.is_some_and(|old| old != centre) {
+        // Let the arriving row take the read pool first. Do not postpone
+        // any cell already inside the loaded radius.
+        streamer.ahead.next_far = Some(frame_start + std::time::Duration::from_millis(160));
+    }
     streamer.centre = Some(centre);
     let want: HashSet<(i32, i32)> =
         (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect();
@@ -698,6 +710,13 @@ fn stream_cells(
         deadline
     };
 
+    // Share one terrain quadrant or grass start across *all* cells in
+    // this update, even if queuing the first took almost no CPU time.
+    let mut stepped = false;
+    let mut stop = || {
+        (sliced && std::time::Instant::now() >= deadline) || (stagger && std::mem::replace(&mut stepped, true))
+    };
+
     // Cells under way first, nearest first.
     let mut order: Vec<(i32, i32)> = streamer.spawning.keys().copied().collect();
     order.sort_by_key(|c| steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs());
@@ -709,7 +728,7 @@ fn stream_cells(
         let t0 = std::time::Instant::now();
         let s = &mut *streamer;
         // What is left of its start first (terrain quadrants, grass), then its references.
-        let started = sp.start(commands, world, models, terrain, grass, sliced, || sliced && std::time::Instant::now() >= deadline);
+        let started = sp.start(commands, world, models, terrain, grass, sliced, &mut stop);
         if started {
             let _span = info_span!("world::cell_refs").entered();
             let (e, origin) = (sp.entity, sp.origin);
@@ -773,7 +792,7 @@ fn stream_cells(
         };
         commands.entity(root).add_child(e);
         let mut sp = CellSpawn { entity: e, refs, next: 0, origin, ms: 0.0, frames: 1, start, grass: None };
-        let started = sp.start(commands, world, models, terrain, grass, sliced, || sliced && std::time::Instant::now() >= deadline);
+        let started = sp.start(commands, world, models, terrain, grass, sliced, &mut stop);
         if started {
             let _span = info_span!("world::cell_refs").entered();
             spawn_until(&sp.refs, &mut sp.next, sliced.then_some(deadline), |r| {
@@ -850,7 +869,7 @@ pub fn stream_staged(
         Some(id) => stream_staged_interior(&mut commands, &world, s, root, id, (deadline, time.elapsed_secs_f64()), &mut models, &mut terrain, &mut water, &mut trees, &mut emittance, &mut actors),
         None => {
             let [x, y, _] = p.link.arrival.0;
-            let frame = CellFrame { start: frame_start, deadline, budgeted: true, behind_screen: false, pool_start: false, pool_travel: false };
+            let frame = CellFrame { start: frame_start, deadline, budgeted: true, stagger: false, behind_screen: false, pool_start: false, pool_travel: false };
             stream_cells(&mut commands, &world, s, root, (cell_of(x, y), STAGED_RADIUS), frame, &time.as_generic(), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
         }
     }
@@ -1121,7 +1140,7 @@ impl CellSpawn {
     /// frames (hidden meanwhile), so its grass can be grown on a read thread; a cell
     /// loaded whole grows it here.
     #[allow(clippy::too_many_arguments)]
-    fn start(&mut self, commands: &mut Commands, world: &WorldData, models: &mut ModelCtx, terrain: &mut TerrainMaterials, grass: &mut crate::grass::GrassCtx, over_frames: bool, stop: impl Fn() -> bool) -> bool {
+    fn start(&mut self, commands: &mut Commands, world: &WorldData, models: &mut ModelCtx, terrain: &mut TerrainMaterials, grass: &mut crate::grass::GrassCtx, over_frames: bool, mut stop: impl FnMut() -> bool) -> bool {
         let steps = start_in_steps();
         let apart = over_frames && crate::stream_pace::on_read_threads();
         while let Some(start) = self.start.take() {
@@ -1238,6 +1257,8 @@ pub struct ReadAhead {
     listed: HashMap<(i32, i32), CellAhead>,
     /// The last exterior pass still had cells to start or finish (adaptive queue age).
     spawn_pending: bool,
+    /// Earliest start of another speculative listing after a cell crossing.
+    next_far: Option<std::time::Instant>,
     /// When each cell wanted for drawing was first found not ready (seconds).
     waiting: HashMap<(i32, i32), f64>,
     /// The start's cells read ahead on the read pool ([`start_pool_prep`]).
@@ -1339,6 +1360,18 @@ impl StartPrep {
 }
 
 impl ReadAhead {
+    fn admit_listing(&mut self, class: ReadClass, now: std::time::Instant) -> bool {
+        if class == ReadClass::Far {
+            if let Some(next) = &mut self.next_far {
+                if now < *next {
+                    return false;
+                }
+                *next = now + std::time::Duration::from_millis(65);
+            }
+        }
+        true
+    }
+
     fn switch_world(&mut self, world: u32) {
         if self.world != world {
             *self = Self { world, ..default() };
@@ -1555,6 +1588,11 @@ fn read_ahead_cells_with(
                 continue;
             }
             let Some(cell) = world.grid_cell(c) else { continue };
+            let priority = cell_priority(c, centre, near);
+            if !ahead.admit_listing(priority.class, std::time::Instant::now()) {
+                // Near cells precede this band. Still drain completed tasks below.
+                break;
+            }
             let mut refs = cell.refs.clone();
             refs.extend(world.persistent_by_grid.get(&c).into_iter().flatten());
             let land = cell.land;
@@ -1565,7 +1603,6 @@ fn read_ahead_cells_with(
             let cell_water = cell.has_water().then(|| cell.water_type.or(world.index.worldspaces.get(&world.world).and_then(|w| w.water))).flatten();
             let warmer = warmer.get_or_insert_with(|| models.texture_warmer()).clone();
             let cell_overrides = shared_overrides.get_or_insert_with(|| overrides.filter(|m| !m.is_empty()).map(|m| std::sync::Arc::new(m.clone()))).clone();
-            let priority = cell_priority(c, centre, near);
             // Its ticket kept with it: a cell the streamer comes to wait on moves its listing up
             // (`cell_ready`).
             let listing = nvf_assets::read_pool::spawn_at(priority, async move {
@@ -3902,6 +3939,20 @@ pub(crate) mod tests {
         assert_eq!(ahead.world, 2);
         assert!(ahead.listed.is_empty());
         assert!(ahead.waiting.is_empty());
+    }
+
+    #[test]
+    fn spacing_the_outer_ring_never_stalls_a_near_cell_or_a_world_switch() {
+        let now = std::time::Instant::now();
+        let mut ahead = ReadAhead { world: 1, next_far: Some(now), ..default() };
+        assert!(ahead.admit_listing(ReadClass::Far, now));
+        assert!(!ahead.admit_listing(ReadClass::Far, now));
+        assert!(ahead.admit_listing(ReadClass::Near, now));
+        assert!(ahead.admit_listing(ReadClass::Now, now));
+        assert!(ahead.admit_listing(ReadClass::Far, now + std::time::Duration::from_millis(65)));
+        ahead.switch_world(2);
+        assert!(ahead.admit_listing(ReadClass::Far, now));
+        assert!(ahead.admit_listing(ReadClass::Far, now));
     }
 
     #[test]

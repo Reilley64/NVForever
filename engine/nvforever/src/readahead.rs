@@ -526,8 +526,15 @@ impl ReadAhead {
 /// start enabled: (reference, base, creature).
 fn placed_actors<'a>(world: &WorldData, refs: impl Iterator<Item = &'a u32>) -> CellActors {
     refs.filter_map(|&r| {
-        let p = world.index.placement(world.lo, world.schema, r).filter(|p| !p.deleted() && world.enabled(p, 0))?;
-        let b = p.base.and_then(|b| base_object(world.lo, world.schema, b)).filter(|b| matches!(&b.sig, b"NPC_" | b"CREA"))?;
+        // Most entries in a new ring are scenery. Reject them by the
+        // winning base's header before decoding model and texture fields.
+        let p = world.index.placement(world.lo, world.schema, r)?;
+        let base = p.base?;
+        let (_, record) = fnv_world::fields::winner(world.lo, base)?;
+        if !matches!(&record.header.sig, b"NPC_" | b"CREA") || p.deleted() || !world.enabled(&p, 0) {
+            return None;
+        }
+        let b = base_object(world.lo, world.schema, base)?;
         Some((r, b.form_id, &b.sig == b"CREA"))
     })
     .collect()
@@ -573,10 +580,10 @@ pub fn read_ahead(
     let t0 = Instant::now();
     // A visible actor's requests share this FIFO with ring preparation. Keep
     // the full original slice while a drawer waits, without reordering jobs.
+    let urgent = !ahead.wanted.is_empty() || !ahead.anims_wanted.is_empty();
     let budget = if unseen {
         PREPARE_BUDGET
     } else {
-        let urgent = !ahead.wanted.is_empty() || !ahead.anims_wanted.is_empty();
         pace.queued_time(crate::stream_pace::Queue::Actors, PREPARE_BUDGET, !ahead.jobs.is_empty(), urgent)
     };
     let _spending = (!unseen).then(|| pace.spending());
@@ -694,6 +701,11 @@ pub fn read_ahead(
     // Through the queue once at most: a part still being read goes to the back.
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
     let mut left = ahead.jobs.len();
+    // Fast plans can enqueue many dependent reads inside one timed slice.
+    // Limit speculative work, never a visible actor's queue or a load.
+    if !unseen && !indoors && pace.stagger(crate::stream_pace::Queue::Actors, urgent) {
+        left = left.min(3);
+    }
     while left > 0 && t0.elapsed() < budget {
         left -= 1;
         let Some(job) = ahead.jobs.pop_front() else { break };
