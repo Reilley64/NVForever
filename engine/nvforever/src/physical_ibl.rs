@@ -41,6 +41,8 @@ use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 use fnv_world::sky::{ColorType, smoothstep};
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+use rayon::slice::ParallelSliceMut;
 use std::f32::consts::TAU;
 
 const CLOUD_IBL_SHADER_HANDLE: Handle<Shader> =
@@ -369,14 +371,12 @@ impl CompiledEnvironment {
                     // 1. The physical sky alone, with the dome's twilight glow in the weather's
                     // colour (zero by day and at night).
                     let mut lut = Box::new([[Vec3::ZERO; 256]; 6]);
-                    for face in 0..6u32 {
-                        for y in 0..SKY_LUT_SIZE {
-                            for x in 0..SKY_LUT_SIZE {
-                                let dir = lut_texel_dir(face, x, y);
-                                lut[face as usize][y * SKY_LUT_SIZE + x] = crate::sky::eval_physical_sky(dir, sun_dir, clearness) + crate::sky::twilight_glow(dir, sun_dir, clearness, twilight);
-                            }
+                    lut.as_flattened_mut().par_chunks_mut(SKY_LUT_SIZE).enumerate().for_each(|(row, texels)| {
+                        for (x, texel) in texels.iter_mut().enumerate() {
+                            let dir = lut_texel_dir((row / SKY_LUT_SIZE) as u32, x, row % SKY_LUT_SIZE);
+                            *texel = crate::sky::eval_physical_sky(dir, sun_dir, clearness) + crate::sky::twilight_glow(dir, sun_dir, clearness, twilight);
                         }
-                    }
+                    });
                     // 2. The weather's fill, shaped and coloured by that sky at twilight and
                     // flat at night (twilight_fill), and the lightning flash.
                     let (fill_gain, fill_flat) = twilight_fill(target_sky, lut_cosine_average(&lut, Vec3::Y), day_vis);
@@ -604,10 +604,30 @@ pub(crate) fn f32_to_f16_bits(v: f32) -> u16 {
     ((exp_h << 10) as u32 + (rounded_mant >> 13)).min(0x7bff) as u16
 }
 
-fn push_rgba16f(out: &mut Vec<u8>, c: Vec3) {
-    for v in [c.x, c.y, c.z, 1.0] {
-        out.extend_from_slice(&f32_to_f16_bits(v).to_le_bytes());
-    }
+/// Split the expensive convolutions by texel, not by sample. Each sum
+/// keeps its original order, and the complete cube is ready this frame.
+fn write_cube(out: &mut Vec<u8>, size: u32, mips: u32, sample: impl Fn(Vec3, u32) -> Vec3 + Sync) {
+    let len = cubemap_total_bytes(size, mips);
+    out.resize(len, 0);
+    let texels_per_face = len / (6 * BYTES_PER_TEXEL as usize);
+    out.par_chunks_exact_mut(BYTES_PER_TEXEL as usize).enumerate().with_min_len(32).for_each(|(i, rgba)| {
+        let face = i / texels_per_face;
+        let mut pixel = (i % texels_per_face) as u32;
+        let mut mip = 0;
+        let mut side = size;
+        while pixel >= side * side {
+            pixel -= side * side;
+            mip += 1;
+            side = (side >> 1).max(1);
+        }
+        let inv = 1.0 / side as f32;
+        let u = ((pixel % side) as f32 + 0.5) * inv;
+        let v = ((pixel / side) as f32 + 0.5) * inv;
+        let c = sample(cube_to_world(sample_cube_dir(u, v, face as u32)), mip);
+        for (dst, v) in rgba.chunks_exact_mut(2).zip([c.x, c.y, c.z, 1.0]) {
+            dst.copy_from_slice(&f32_to_f16_bits(v).to_le_bytes());
+        }
+    });
 }
 
 fn cubemap_image(size: u32, mips: u32, data: Vec<u8>, label: &'static str) -> Image {
@@ -643,51 +663,10 @@ fn write_cubemap_bytes_with_base(
     let diff_boost = if env.sky_lut.is_some() { 0.85 } else { 1.0 };
 
     if let Some(base_bytes) = base_sky_bytes {
-        base_bytes.clear();
-        base_bytes.reserve(cubemap_total_bytes(SPECULAR_SIZE, 1));
-        let inv = 1.0 / SPECULAR_SIZE as f32;
-        for face in 0..6 {
-            for y in 0..SPECULAR_SIZE {
-                let v = (y as f32 + 0.5) * inv;
-                for x in 0..SPECULAR_SIZE {
-                    let u = (x as f32 + 0.5) * inv;
-                    let dir = cube_to_world(sample_cube_dir(u, v, face));
-                    push_rgba16f(base_bytes, env.eval_sky_with_boost(dir, 1.0));
-                }
-            }
-        }
+        write_cube(base_bytes, SPECULAR_SIZE, 1, |dir, _| env.eval_sky_with_boost(dir, 1.0));
     }
-
-    diff_bytes.clear();
-    diff_bytes.reserve(cubemap_total_bytes(DIFFUSE_SIZE, 1));
-    for face in 0..6 {
-        let inv = 1.0 / DIFFUSE_SIZE as f32;
-        for y in 0..DIFFUSE_SIZE {
-            let v = (y as f32 + 0.5) * inv;
-            for x in 0..DIFFUSE_SIZE {
-                let u = (x as f32 + 0.5) * inv;
-                let dir = cube_to_world(sample_cube_dir(u, v, face));
-                push_rgba16f(diff_bytes, convolve_diffuse(&env, dir));
-            }
-        }
-    }
-
-    spec_bytes.clear();
-    spec_bytes.reserve(cubemap_total_bytes(SPECULAR_SIZE, SPECULAR_MIPS));
-    for face in 0..6 {
-        for mip in 0..SPECULAR_MIPS {
-            let side = (SPECULAR_SIZE >> mip).max(1);
-            let inv = 1.0 / side as f32;
-            for y in 0..side {
-                let v = (y as f32 + 0.5) * inv;
-                for x in 0..side {
-                    let u = (x as f32 + 0.5) * inv;
-                    let dir = cube_to_world(sample_cube_dir(u, v, face));
-                    push_rgba16f(spec_bytes, prefilter_specular(&env, dir, mip));
-                }
-            }
-        }
-    }
+    write_cube(diff_bytes, DIFFUSE_SIZE, 1, |dir, _| convolve_diffuse(&env, dir));
+    write_cube(spec_bytes, SPECULAR_SIZE, SPECULAR_MIPS, |dir, mip| prefilter_specular(&env, dir, mip));
 
     (
         env.sun_color.extend(diff_boost),
@@ -1499,6 +1478,7 @@ fn update_physical_ibl(
         state.cam_pos = tf.translation();
     }
     if params.needs_rebuild(state.last) {
+        let _ibl_cost = nvf_play::entry_timing::time(14);
         let state = &mut *state;
         let initial = state.diffuse.is_none() || state.specular.is_none();
         let (sun_color, sun_dir, outdoors) = write_cubemap_bytes_with_base(
@@ -1857,6 +1837,36 @@ mod tests {
         assert!(day_irr.x > night_irr.x * 1.4, "day={day_irr} night={night_irr}");
     }
     /// A clear outdoor sky under the physical model at sun height `sun_y` (sun toward -Z).
+    #[test]
+    fn parallel_cubes_match_serial_texels_in_face_then_mip_order() {
+        let params = clear_sky(0.3, Vec3::splat(0.4));
+        let env = CompiledEnvironment::new(params);
+        let (mut diffuse, mut specular, mut base) = (Vec::new(), Vec::new(), Vec::new());
+        write_cubemap_bytes_with_base(params, &mut diffuse, &mut specular, Some(&mut base));
+        let serial = |size: u32, mips: u32, sample: fn(&CompiledEnvironment, Vec3, u32) -> Vec3| {
+            let mut bytes = Vec::new();
+            for face in 0..6 {
+                for mip in 0..mips {
+                    let side = size >> mip;
+                    let inv = 1.0 / side as f32;
+                    for y in 0..side {
+                        for x in 0..side {
+                            let dir = cube_to_world(sample_cube_dir((x as f32 + 0.5) * inv, (y as f32 + 0.5) * inv, face));
+                            let c = sample(&env, dir, mip);
+                            for v in [c.x, c.y, c.z, 1.0] {
+                                bytes.extend_from_slice(&f32_to_f16_bits(v).to_le_bytes());
+                            }
+                        }
+                    }
+                }
+            }
+            bytes
+        };
+        assert_eq!(base, serial(SPECULAR_SIZE, 1, |e, n, _| e.eval_sky_with_boost(n, 1.0)));
+        assert_eq!(diffuse, serial(DIFFUSE_SIZE, 1, |e, n, _| convolve_diffuse(e, n)));
+        assert_eq!(specular, serial(SPECULAR_SIZE, SPECULAR_MIPS, prefilter_specular));
+    }
+
     fn clear_sky(sun_y: f32, ambient: Vec3) -> IblParams {
         IblParams::Outdoors {
             zenith: Vec3::new(0.05, 0.15, 0.45),

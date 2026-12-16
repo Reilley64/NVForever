@@ -33,13 +33,13 @@ pub mod audio_probe;
 pub mod entry_timing {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use std::time::Instant;
-    static VALUES: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
+    static VALUES: [AtomicU64; 17] = [const { AtomicU64::new(0) }; 17];
     pub struct Timer(usize, Instant);
     pub fn time(i: usize) -> Timer { Timer(i, Instant::now()) }
     impl Drop for Timer {
         fn drop(&mut self) { VALUES[self.0].fetch_add(self.1.elapsed().as_micros() as u64, Relaxed); }
     }
-    pub fn take() -> [u64; 14] { std::array::from_fn(|i| VALUES[i].swap(0, Relaxed)) }
+    pub fn take() -> [u64; 17] { std::array::from_fn(|i| VALUES[i].swap(0, Relaxed)) }
 }
 pub mod audio_out;
 pub mod bindings;

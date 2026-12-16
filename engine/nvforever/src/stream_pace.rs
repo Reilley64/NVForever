@@ -404,7 +404,7 @@ pub(crate) mod costs {
             }
         }
     }
-    static EXTRAS: std::sync::Mutex<Vec<[u64; 19]>> = std::sync::Mutex::new(Vec::new());
+    static EXTRAS: std::sync::Mutex<Vec<[u64; 22]>> = std::sync::Mutex::new(Vec::new());
     static RECORDS: std::sync::Mutex<Vec<[u64; 18]>> = std::sync::Mutex::new(Vec::new());
     pub fn stamp() -> u64 {
         static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -431,7 +431,7 @@ pub(crate) mod costs {
         if rows.len()<12000 {
             rows.push(row);
             let p = PHASES.each_ref().map(|v| v.load(Ordering::Relaxed));
-            let mut extra = [0; 19];
+            let mut extra = [0; 22];
             extra[..5].copy_from_slice(&[row[0], p[1].saturating_sub(p[0]), p[2].saturating_sub(p[1]), p[3].saturating_sub(p[2]), now.saturating_sub(p[3])]);
             extra[5..].copy_from_slice(&nvf_play::entry_timing::take());
             EXTRAS.lock().unwrap().push(extra);

@@ -633,6 +633,7 @@ fn trailed_body(file: &[u8]) -> Result<&[u8], &'static str> {
 }
 
 /// A driver cache file (or the composed shaders'): the body, then its trailer.
+#[cfg(test)]
 fn driver_file(body: &[u8], hash: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len() + TRAILER_LEN);
     out.extend_from_slice(body);
@@ -701,6 +702,7 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
     if disk.writing.load(Relaxed) || !due(asked, disk.saved_asked, Some(now.duration_since(quiet_since).as_secs_f64()), since_save) {
         return;
     }
+    let _save_cost = nvf_play::entry_timing::time(15);
     disk.saved_asked = asked;
     disk.last_save = Some(now);
     // The driver cache's contents (up to MAX_DRIVER_BYTES) are copied out on a dedicated
@@ -724,9 +726,10 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
     writing.store(true, Relaxed);
     // Run disk serialization & ~96 MiB writes on a dedicated background thread rather than
     // `IoTaskPool` so asset/texture/sound streaming never queues behind cache flushes [design].
-    let spawned = std::thread::Builder::new().name("nvf-pipeline-cache-save".into()).spawn(move || {
-        // Cleared however the task ends, a panic included: else no save would run again.
-        let _writing = ClearOnDrop(writing);
+    let guard = ClearOnDrop(writing);
+    let save = move || {
+        // Clear on completion, unwind or failure to start.
+        let _writing = guard;
         // `get_data` is a driver call: not while the device is being switched (the gate
         // bevy_render's compile tasks hold for the same reason).
         let data = driver.and_then(|(cache, file)| {
@@ -741,12 +744,12 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
         if let Some((store, file)) = composed {
             let began = Instant::now();
             let body = store.to_bytes();
-            let bytes = driver_file(&body, bevy::shader::nvf_composed::source_hash(&body));
-            match write_replacing(&file, &bytes) {
+            let hash = bevy::shader::nvf_composed::source_hash(&body);
+            match write_trailed(&file, &body, hash) {
                 Ok(()) => info!(
                     "composed shaders: saved {} ({} bytes; {} used again and {} composed this run) in {:.0} ms to {}",
                     store.len(),
-                    bytes.len(),
+                    body.len() + TRAILER_LEN,
                     store.hits.load(Relaxed),
                     store.misses.load(Relaxed),
                     began.elapsed().as_secs_f64() * 1000.0,
@@ -758,11 +761,14 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
         if let Some((list, file)) = list {
             save_list(&list, &file, at_screen_end);
         }
-    });
-    if let Err(e) = spawned {
-        disk.writing.store(false, Relaxed);
-        warn!("pipeline cache: could not start save thread: {e}");
-    }
+    };
+    // Starting an OS thread can itself stall Last. The pool launches
+    // the writer but never waits for the driver, serialization or disk.
+    IoTaskPool::get().spawn(async move {
+        if let Err(e) = std::thread::Builder::new().name("nvf-pipeline-cache-save".into()).spawn(save) {
+            warn!("pipeline cache: could not start save thread: {e}");
+        }
+    }).detach();
 }
 
 /// Clears a flag when dropped.
@@ -796,7 +802,7 @@ fn save_driver(data: &[u8], file: &Path, saved: &AtomicU64, asked: u32) {
         return;
     }
     let began = Instant::now();
-    match write_replacing(file, &driver_file(data, hash)) {
+    match write_trailed(file, data, hash) {
         Ok(()) => {
             saved.store(hash, Relaxed);
             info!("pipeline cache: saved {} bytes ({asked} pipelines asked) in {:.0} ms to {}", data.len(), began.elapsed().as_secs_f64() * 1000.0, file.display());
@@ -837,12 +843,24 @@ fn save_list(
 /// name carries this process's id and a count, so two instances (or two saves) on one home
 /// never write the same temporary file.
 fn write_replacing(file: &Path, data: &[u8]) -> std::io::Result<()> {
+    write_parts(file, &[data])
+}
+
+/// Don't allocate a second copy of the entire cache just to append a checksum.
+fn write_trailed(file: &Path, body: &[u8], hash: u64) -> std::io::Result<()> {
+    write_parts(file, &[body, TRAILER_MAGIC, &hash.to_le_bytes()])
+}
+
+fn write_parts(file: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
+    use std::io::Write;
     static COUNT: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = file.with_extension(format!("bin.{}-{}.tmp", std::process::id(), COUNT.fetch_add(1, Relaxed)));
-    let written = std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, file));
+    let written = std::fs::File::create(&tmp)
+        .and_then(|mut f| parts.iter().try_for_each(|part| f.write_all(part)))
+        .and_then(|()| std::fs::rename(&tmp, file));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -1241,6 +1259,8 @@ mod tests {
         };
         let run_one = AtomicU64::new(0);
         save_driver(&data, &file, &run_one, 10);
+        let expected = driver_file(&data, bevy::shader::nvf_composed::source_hash(&data));
+        assert_eq!(std::fs::read(&file).unwrap(), expected);
         assert!(written(&file), "run one, first save: 4096 bytes fetched, written");
         save_driver(&data, &file, &run_one, 11);
         assert!(!written(&file), "run one, unchanged: 4096 bytes fetched and hashed, none written");

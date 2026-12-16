@@ -84,6 +84,8 @@ pub struct Triggers {
     /// rescales gets them built again at its new pose (#1091), one whose primitive a
     /// script adds or resizes (AddPrimitive, SetPrimitiveBound) with its new bounds (#7547).
     shapes: HashMap<FormId, (Pose, ScriptPrim, Vec<TriggerShape>)>,
+    /// Last player cell for which we requested the next exterior ring's models.
+    warmed_for: Option<FormId>,
     /// Scripts with a trigger block, by SCPT.
     has_blocks: HashMap<FormId, bool>,
     /// Scripts with an OnHit / OnHitWith block, by SCPT (#3662).
@@ -379,12 +381,50 @@ pub fn crossed_projectile_zones(vols: &[(FormId, TriggerShape)], from: [f32; 3],
     out
 }
 
+/// The next band outside Game::cells_around. The physics loader works on
+/// a smaller area, so a script can need a model before the loader sees it.
+fn trigger_ring((x, y): (i32, i32)) -> impl Iterator<Item = (i32, i32)> {
+    (-3_i32..=3).flat_map(move |dx| {
+        (-3_i32..=3).filter(move |dy| dx.abs().max(dy.abs()) == 3).map(move |dy| (x + dx, y + dy))
+    })
+}
+
+/// Warm only the model cache. Never compute live poses or fire events here:
+/// update still resolves overrides and reads synchronously on a miss (#7900).
+fn warm_models(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: &nvf_assets::GameData) {
+    let cell = rt.game.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
+    if cell == rt.triggers.warmed_for { return; }
+    rt.triggers.warmed_for = cell;
+    let Some(cell) = cell else { return };
+    let placed = rt.game.world.placed;
+    let Some(centre) = play.index.cells.get(&cell.0).and_then(|c| c.grid) else { return };
+    let Some(grid) = placed.world_of(cell).and_then(|world| placed.world_grid.get(&world)) else { return };
+    let (lo, schema, data) = (play.lo, play.schema, rt.game.data);
+    let models = phys.models.clone();
+    let assets = assets.clone();
+    nvf_assets::read_pool::read_pool().spawn(async move {
+        for r in trigger_ring(centre).filter_map(|p| grid.get(&p)).filter_map(|c| data.scripted_by_cell.get(c)).flatten() {
+            let Some(p) = placed.get(*r) else { continue };
+            let Some(unit) = data.script_of_base(p.base).and_then(|s| data.script(s)) else { continue };
+            if !TRIGGER_BLOCKS.iter().any(|&b| unit.has_block(b)) || fnv_phys::primitive::primitive(lo, schema, r.0).is_some() {
+                continue;
+            }
+            if let Some(path) = fnv_world::placed::base_object(lo, schema, p.base.0).and_then(|b| b.world_model_path()) {
+                let _ = models.objects(&assets, &path, &mut crate::phys::LoadTimes::default());
+            }
+        }
+    }).detach();
+}
+
 /// Test the actors against the triggers of the loaded cells and run the blocks. `player`
 /// is the player's capsule; `None` when the player has no position yet: the volumes are
 /// looked up but nobody enters or leaves. `assets`: the archives a model not read yet
 /// is read from (none: such a model has no volumes).
 pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Option<&nvf_assets::GameData>, player: Option<Capsule>, joining: bool) {
     let _interval_cost = crate::entry_timing::time(12);
+    if let Some(data) = assets {
+        warm_models(rt, play, phys, data);
+    }
     let guest = rt.triggers.held_for_guest(rt.game.coop_guest, joining);
     let data = rt.game.data;
     let mut candidates: Vec<FormId> = Vec::new();
@@ -448,6 +488,7 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Opti
                 // to two seconds, and then ran with no volumes: an actor standing in it
                 // got no OnTriggerEnter.
                 Lookup::Model(path, pos, rot, scale, at) => {
+                    let _read_cost = crate::entry_timing::time(16);
                     let objects = phys.model_triggers_now(assets, &path);
                     let s = model_shapes(&objects, pos, rot, scale);
                     if !s.is_empty() {
@@ -598,6 +639,14 @@ fn leave_reported(actor: FormId, present: bool, loaded: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trigger_warmup_only_visits_the_next_unloaded_row_on_each_side() {
+        let cells: BTreeSet<_> = trigger_ring((-4, 1)).collect();
+        assert_eq!(cells.len(), 24);
+        assert!(cells.contains(&(-7, -2)) && cells.contains(&(-1, 4)));
+        assert!(cells.iter().all(|&(x, y)| (x + 4).abs().max((y - 1).abs()) == 3));
+    }
 
     /// A co-op guest's game runs no trigger blocks: held while a guest, with
     /// what was inside forgotten, and run again once it is not.
