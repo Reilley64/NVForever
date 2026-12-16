@@ -286,6 +286,8 @@ pub fn audible_line(sim: &SimState, player: Option<&Player>, place: FormId, thro
 /// A sound being played for a line.
 struct Playing {
     info: FormId,
+    /// Another actor's base when the conversation used its fixed speaker's recording.
+    fixed_speaker: Option<FormId>,
     /// Where the line is heard from ([`Said::place`]), and whether through a talking
     /// activator ([`Said::through`]).
     place: FormId,
@@ -320,6 +322,8 @@ struct Playing {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spoken<'a> {
     pub speaker: FormId,
+    /// Base of the recorded speaker when different from the conversation owner.
+    pub fixed_speaker: Option<FormId>,
     /// The line (INFO) and the response's index in its record order (`InfoDef::responses`).
     pub info: FormId,
     pub response: usize,
@@ -348,6 +352,7 @@ impl VoiceState {
         // cry; it stops at the cut (`ends_at`).
         self.playing.iter().map(|(&speaker, p)| Spoken {
             speaker,
+            fixed_speaker: p.fixed_speaker,
             info: p.info,
             response: p.response,
             path: p.path.as_deref(),
@@ -764,7 +769,9 @@ fn play(
             Some(vt) => bank.file_for_voice(s.info.0, k, vt.0),
             None => base.and_then(|b| bank.file(s.info.0, k, b.0)),
         };
+        let used_fixed = own.is_none() && s.conversation;
         let file = own.or_else(|| fixed.and_then(|f| bank.file(s.info.0, k, f.0)));
+        let fixed_speaker = fixed.filter(|_| used_fixed && file.is_some());
         // A line outside the conversation is heard from where it is said, or not at all;
         // a 2D one (Say's is2D) as the conversation's.
         // How far: from the nearer listener (`crate::sfx::heard_distance`).
@@ -803,7 +810,7 @@ fn play(
             info!("voice: {who} line {} response {number} plays its sound {}{}", g.data.name(s.info), g.data.name(sound), if out_of_hearing.is_some() { " [out of hearing]" } else { "" });
             st.playing.insert(
                 s.speaker,
-                Playing { info: s.info, place: s.place, through: s.through, response: k, entity: None, ends_at: now + fitted, remaining: s.remaining, path: None, started_at: now, held_secs: 0.0, conversation: s.conversation, held: false, pan, offset: 0.0 },
+                Playing { info: s.info, fixed_speaker: None, place: s.place, through: s.through, response: k, entity: None, ends_at: now + fitted, remaining: s.remaining, path: None, started_at: now, held_secs: 0.0, conversation: s.conversation, held: false, pan, offset: 0.0 },
             );
             continue;
         }
@@ -968,7 +975,7 @@ fn play(
         st.unheard += u64::from(out_of_hearing.is_some());
         st.playing.insert(
             s.speaker,
-            Playing { info: s.info, place: s.place, through: s.through, response: k, entity, ends_at: now + seconds, remaining: s.remaining, path: file, started_at: now, held_secs: 0.0, conversation: s.conversation, held: false, pan, offset },
+            Playing { info: s.info, fixed_speaker, place: s.place, through: s.through, response: k, entity, ends_at: now + seconds, remaining: s.remaining, path: file, started_at: now, held_secs: 0.0, conversation: s.conversation, held: false, pan, offset },
         );
     }
     // The lines cut to one cry end with it (and DeathResponse comes then).

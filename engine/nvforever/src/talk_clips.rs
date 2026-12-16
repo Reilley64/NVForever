@@ -109,6 +109,13 @@ fn folder_of(skeleton: &str) -> String {
     s.rfind('\\').map_or(String::new(), |i| s[..i].to_string())
 }
 
+/// Keep the original creature tree; in namespaced trees opt in only for a
+/// mod's clip. Stock DLCs also contain Talking sequences [observed: OldWorldBlues
+/// - Main.bsa], which were not played here before.
+fn supports_clip(folder: &str, source: Option<&str>) -> bool {
+    folder.starts_with(r"meshes\creatures\") || (folder.contains(r"\creatures\") && source.is_some_and(|s| !fnv_vfs::is_game_archive(s)))
+}
+
 /// `clip` without the tracks of its accumulation root and of `Bip01 NonAccum`.
 pub fn without_carriers(clip: &Clip) -> Clip {
     let mut c = clip.clone();
@@ -139,23 +146,20 @@ fn attach(mut commands: Commands, fresh: Query<Fresh, Unseen>, mut folders: ResM
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
     for (e, rig) in &fresh {
         let folder = folder_of(&rig.skeleton);
-        let clip = folder.starts_with("meshes\\creatures\\").then(|| {
-            folders
-                .0
-                .entry(folder.clone())
-                .or_insert_with(|| {
-                    let path = format!("{folder}\\talking.kf");
-                    let c = ctx.clip(&path).map(|c| Arc::new(without_carriers(&c)));
-                    if let Some(c) = &c {
-                        let mut shapes: Vec<String> = c.materials.iter().map(|m| m.shape.to_ascii_lowercase()).collect();
-                        shapes.dedup();
-                        info!("talk clip: {path} ({}, {:.2} s): {} material tracks on {}; {} bone tracks", c.name, c.length(), c.materials.len(), if shapes.is_empty() { "none".to_string() } else { shapes.join(", ") }, c.tracks.len());
-                    }
-                    c
-                })
-                .clone()
+        let clip = folders.0.entry(folder).or_insert_with_key(|folder| {
+            let path = format!("{folder}\\talking.kf");
+            if !supports_clip(folder, ctx.models.data.vfs.source_of(&path)) {
+                return None;
+            }
+            let c = ctx.clip(&path).map(|c| Arc::new(without_carriers(&c)));
+            if let Some(c) = &c {
+                let mut shapes: Vec<String> = c.materials.iter().map(|m| m.shape.to_ascii_lowercase()).collect();
+                shapes.dedup();
+                info!("talk clip: {path} ({}, {:.2} s): {} material tracks on {}; {} bone tracks", c.name, c.length(), c.materials.len(), if shapes.is_empty() { "none".to_string() } else { shapes.join(", ") }, c.tracks.len());
+            }
+            c
         });
-        match clip.flatten() {
+        match clip.clone() {
             Some(c) => {
                 commands.entity(e).insert(TalkClip { clip: Arc::new(bind_clip(&rig.skel, c)), level: None, line: None });
             }
@@ -166,12 +170,31 @@ fn attach(mut commands: Commands, fresh: Query<Fresh, Unseen>, mut folders: ResM
     }
 }
 
+/// A conversation can play another actor's recording. Animate that actor only when
+/// its base identifies one loaded talking rig; never broadcast to all copies of a base.
+fn animation_speaker(owner: u32, fixed: Option<FormId>, rigs: impl Iterator<Item = (u32, u32)>) -> u32 {
+    let Some(base) = fixed else { return owner };
+    let mut matching = rigs.filter(|&(_, b)| b == base.0);
+    match (matching.next(), matching.next()) {
+        (Some((reference, _)), None) => reference,
+        _ => owner,
+    }
+}
+
 /// Each creature's level from the line it says now; log lines starting and ending.
 fn levels(real: Res<Time<Real>>, voice: Res<VoiceState>, script: Option<Res<nvf_play::script::ScriptState>>, mut stats: ResMut<TalkStats>, mut q: Query<(&ActorRig, &mut TalkClip)>) {
+    if q.is_empty() {
+        return;
+    }
     let now = real.elapsed_secs_f64();
+    let spoken: Vec<_> = voice.spoken().filter_map(|s| {
+        let path = s.path?;
+        let actor = animation_speaker(s.speaker.0, s.fixed_speaker, q.iter().map(|(rig, _)| (rig.reference, rig.base)));
+        Some((actor, path, s.started_at, s.position(now)))
+    }).collect();
     let name = |id: u32| script.as_ref().and_then(|s| s.rt.as_ref()).map_or_else(|| format!("{id:08X}"), |rt| format!("{} {id:08X}", rt.game.data.name(FormId(id))));
     for (rig, mut tc) in &mut q {
-        let said = voice.spoken().find(|s| s.speaker.0 == rig.reference).and_then(|s| Some((s.path?.to_string(), s.started_at, s.position(now))));
+        let said = spoken.iter().find(|s| s.0 == rig.reference).map(|&(_, path, start, pos)| (path, start, pos));
         let same = matches!((&tc.line, &said), (Some(l), Some((p, t, _))) if l.path == *p && l.started_at == *t);
         if !same {
             if let Some(l) = tc.line.take() {
@@ -195,7 +218,7 @@ fn levels(real: Res<Time<Real>>, voice: Res<VoiceState>, script: Option<Res<nvf_
                         None => format!(": none, held at {NO_LIP_LEVEL}"),
                     }
                 );
-                tc.line = Some(Line { path: path.clone(), started_at: *started_at, lip, frames: 0, sum: 0.0, peak: 0.0 });
+                tc.line = Some(Line { path: path.to_string(), started_at: *started_at, lip, frames: 0, sum: 0.0, peak: 0.0 });
             }
         }
         tc.level = match (&mut tc.line, &said) {
@@ -250,6 +273,48 @@ mod tests {
 
     #[test]
     fn folders_of_skeletons() {
-        assert_eq!(folder_of(r"Creatures\NVSecuritron\Skeleton.NIF"), r"meshes\creatures\nvsecuritron");
+        let base = folder_of(r"Creatures\NVSecuritron\Skeleton.NIF");
+        assert_eq!(base, r"meshes\creatures\nvsecuritron");
+        assert!(supports_clip(&base, Some("Fallout - Meshes.bsa")));
+        let addon = folder_of(r"AddOn\Creatures\Robot\Skeleton.NIF");
+        assert_eq!(addon, r"meshes\addon\creatures\robot");
+        assert!(supports_clip(&addon, Some("loose")));
+        assert!(supports_clip(&addon, Some("RobotMod.bsa")));
+        assert!(!supports_clip(&addon, Some("OldWorldBlues - Main.bsa")));
+        assert!(!supports_clip(&addon, None));
+        assert!(!supports_clip(&folder_of(r"AddOn\OtherCreatures\Robot\Skeleton.NIF"), Some("loose")));
+        assert!(!supports_clip(&folder_of(r"Characters\_Male\Skeleton.NIF"), Some("loose")));
+    }
+
+    #[test]
+    fn a_relayed_line_animates_only_the_unique_recorded_actor() {
+        let rigs = [(10, 1), (20, 2), (30, 3), (31, 3)];
+        let speaker = |fixed| animation_speaker(10, fixed, rigs.into_iter());
+        assert_eq!(speaker(None), 10);
+        assert_eq!(speaker(Some(FormId(2))), 20);
+        assert_eq!(speaker(Some(FormId(3))), 10);
+        assert_eq!(speaker(Some(FormId(4))), 10);
+    }
+
+    #[test]
+    fn a_talking_alpha_track_drives_a_shape_even_without_a_matching_bone() {
+        use fnv_nif::anim::{Channel, Key, KeyKind, Keys, ValueTrack};
+        use nvf_assets::anim_play::{MaterialTarget, MaterialTrack};
+        let key = |time, alpha| Key { time, value: [alpha], forward: [0.0], backward: [0.0], tbc: [0.0; 3] };
+        let keys = Keys { kind: KeyKind::Constant, keys: vec![key(0.0, 1.0), key(0.2, 0.0)] };
+        let track = MaterialTrack {
+            shape: "Closed:0".into(), target: MaterialTarget::Alpha, priority: 0, cycle: None,
+            values: Arc::new(ValueTrack::Float(Channel::Keys(keys))),
+        };
+        let clip = without_carriers(&Clip::from_controllers(vec![track], Vec::new(), Vec::new()));
+        let mut talk = TalkClip { clip: Arc::new(BoundClip::bind(Arc::new(clip), |_| None)), level: None, line: None };
+        let mut player = BlendPlayer::new(Vec::new(), Arc::new(Vec::new()));
+        for (level, alpha) in [(Some(0.0), Some(1.0)), (Some(0.8), Some(0.0)), (None, None)] {
+            talk.level = level;
+            talk.layers(&mut player);
+            let mut values = Vec::new();
+            nvf_assets::material_anim::actor_material_values(&player, &mut values);
+            assert_eq!(values.iter().find(|v| v.0 == "Closed:0" && v.1 == MaterialTarget::Alpha).map(|v| v.2[0]), alpha);
+        }
     }
 }
