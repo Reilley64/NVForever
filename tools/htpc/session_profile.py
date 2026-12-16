@@ -25,7 +25,13 @@ SUMMARY = re.compile(STAMP + r"\.json")
 def prune(folder):
     """Never delete other profiles, manual captures, or a capture in progress."""
     used = count = reports = 0
-    for path in sorted(folder.iterdir(), reverse=True):
+    def order(path):
+        if TRACE.fullmatch(path.name):
+            stamp, frame = path.stem.rsplit("-", 1)
+            return stamp, int(frame)
+        return path.stem, 0
+
+    for path in sorted(folder.iterdir(), key=order, reverse=True):
         if path.is_symlink() or not path.is_file():
             continue
         if TRACE.fullmatch(path.name):
@@ -241,13 +247,14 @@ def zones(trace, gpu):
                 count, peak = (1, ns) if gpu else (int(row[5]), int(row[8]))
             except (ValueError, IndexError):
                 continue
-            name = row[0][:100]
+            name = row[0]
             total, n, longest = costs.get(name, (0, 0, 0))
             costs[name] = total + ns, n + count, max(longest, peak)
     if proc.returncode:
         raise SystemExit(f"Tracy export failed ({proc.returncode})")
     top = sorted(costs.items(), key=lambda item: item[1][0], reverse=True)[:8]
-    return [[name, round(ns / 1e6, 1), n, round(peak / 1e6, 2)] for name, (ns, n, peak) in top]
+    return [[name if len(name) <= 100 else name[:36] + "..." + name[-61:],
+             round(ns / 1e6, 1), n, round(peak / 1e6, 2)] for name, (ns, n, peak) in top]
 
 
 def main():

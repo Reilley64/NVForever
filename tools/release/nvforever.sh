@@ -25,7 +25,10 @@ if [ "${NVF_SESSION_PROFILE-}" = 1 ] &&
    [ -x "$here/profiling/nvforever" ] &&
    [ -x "$here/profiling/tracy-capture" ] &&
    [ -r "$here/profiling/session_profile.py" ] &&
+   [ -r "$here/profiling/revision" ] &&
    [ -x /usr/bin/python3 ]; then
+    # Skip the per-query and condition spans, not system or GPU timings.
+    export RUST_LOG="${RUST_LOG:+$RUST_LOG,}bevy_ecs::schedule::executor=warn,bevy_ecs::query=warn,bevy_transform::systems=warn"
     exec "$here/profiling/nvforever" --esm-schema "$here/schemas/fnv" --nif-schema "$here/schemas/nif" "$@"
 fi
 exec "$here/nvforever" --esm-schema "$here/schemas/fnv" --nif-schema "$here/schemas/nif" "$@"

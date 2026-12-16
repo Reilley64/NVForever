@@ -56,6 +56,14 @@ class SessionProfile(unittest.TestCase):
             self.assertLess(path.stat().st_size, 1500)
             self.assertEqual(len(json.loads(path.read_text())["worst_ms_s_frame_cell_traced"]), 8)
 
+    def test_retention_keeps_latest_frames_across_digit_boundaries(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            for n in range(998, 1008):
+                (folder / f"20260101T120000Z-123-{n}.tracy").touch()
+            sp.prune(folder)
+            self.assertEqual(sorted(int(f.stem.split("-")[-1]) for f in folder.iterdir()), list(range(1000, 1008)))
+
     def test_low_memory_suppresses_capture_not_summary(self):
         session = sp.Session()
         session.stable = session.play.total = 5000000
