@@ -951,8 +951,25 @@ impl<'a> Game<'a> {
         let seconds = self.response_seconds(actor, info, r);
         self.emit(EventKind::ResponseSaid { speaker: actor, info, number: resp.number, chars: def.response_chars[r], emotion: resp.emotion, seconds });
         // JohnnyGuitar's NPC response handlers (`crate::nvse_jg8`).
-        self.jg8_npc_response(actor, info, r, resp);
+        self.jg8_npc_response(actor, info, r, def.speaker, resp);
         self.start_spoken_response(actor, Some(FormId::PLAYER_REF), Some(topic), info, r);
+    }
+
+    /// Match playback for both response events: a SOUN replaces speech, otherwise
+    /// try the actor's current voice before another actor named by INFO ANAM.
+    pub(crate) fn response_voice_path(&self, speaker: FormId, info: FormId, response: usize, fixed: Option<FormId>, line: &crate::data::Response) -> String {
+        self.voice.as_ref().filter(|_| line.sound.is_none()).and_then(|voice| {
+            let placed = crate::functions::base_of(self, speaker);
+            let base = self.speaker_voice_base(speaker);
+            let own = match self.voice_override(base) {
+                Some(vt) => voice.response_path_in_voice(info, response, vt),
+                None => voice.response_path(info, response, base),
+            };
+            own.or_else(|| {
+                let fixed = fixed.filter(|f| Some(*f) != placed && Some(*f) != base)?;
+                voice.response_path(info, response, Some(fixed))
+            })
+        }).unwrap_or_default()
     }
 
     /// One response beginning in a conversation or as world speech. Remote world
@@ -963,20 +980,7 @@ impl<'a> Game<'a> {
         let dv = self.dialogue_view();
         let Some(def) = dv.info(&info) else { return };
         let Some(line) = def.responses.get(response) else { return };
-        // A response's SOUN substitutes for recorded dialogue. Otherwise mirror
-        // playback's own-then-fixed-speaker lookup, including the voice override.
-        let voice_path = self.voice.as_ref().filter(|_| line.sound.is_none()).and_then(|voice| {
-            let placed = crate::functions::base_of(self, speaker);
-            let base = self.speaker_voice_base(speaker);
-            let own = match self.voice_override(base) {
-                Some(vt) => voice.response_path_in_voice(info, response, vt),
-                None => voice.response_path(info, response, base),
-            };
-            own.or_else(|| {
-                let fixed = def.speaker.filter(|f| Some(*f) != placed && Some(*f) != base)?;
-                voice.response_path(info, response, Some(fixed))
-            })
-        }).unwrap_or_default();
+        let voice_path = self.response_voice_path(speaker, info, response, def.speaker, line);
         use fnv_script::vm::XVal;
         self.dispatch_event("ITR:OnDialogueText", vec![
             XVal::Ref(speaker.0), XVal::Ref(topic.0), XVal::Ref(info.0),

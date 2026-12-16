@@ -100,7 +100,31 @@ fn get_float(g: &mut Game<'_>, path: &str, count: Count) -> Option<f64> {
     .or_else(|| structural_childcount(g, path, count))
 }
 
+impl Game<'_> {
+    /// A script's name for this response, not the actor who owns the conversation.
+    pub fn dialogue_speaker_label(&self) -> Option<&str> {
+        let (stamp, name) = self.ui_dialogue_speaker.as_ref()?;
+        (*stamp == crate::dialogue::conversation_stamp(self.dialogue_serial, self.dialogue.as_ref())).then_some(name)
+    }
+}
+
 fn set_script_value(g: &mut Game<'_>, path: &str, count: Count, value: Value) -> bool {
+    if let Value::Str(name) = &value {
+        if g.dialogue.as_ref().is_some_and(|c| c.line.is_some())
+            && path.replace('\\', "/").eq_ignore_ascii_case("DialogMenu/NOGLOW_BRANCH/DM_SpeakerNameLabel/string")
+        {
+            let label = name.clone();
+            if !write_trait(g, path, count, value) {
+                return false;
+            }
+            g.ui_dialogue_speaker = Some((crate::dialogue::conversation_stamp(g.dialogue_serial, g.dialogue.as_ref()), label));
+            return true;
+        }
+    }
+    write_trait(g, path, count, value)
+}
+
+fn write_trait(g: &mut Game<'_>, path: &str, count: Count, value: Value) -> bool {
     let Err(value) = g.ui_tree.try_set_by_script(path, count, value) else { return true };
     if let Some(tile) = default_visibility_tile(g, path, count) {
         g.ui_tree.set_trait(tile, "visible", value);

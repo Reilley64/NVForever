@@ -2024,6 +2024,8 @@ pub struct Game<'a> {
     /// Told at each transition of the conversation, before any script of it runs
     /// ([`Game::dialogue_transition`]): for what shows the conversation to what scripts read.
     pub ui_dialogue_hook: Option<DialogueHook>,
+    /// A script's speaker label for one dialogue screen, also for the non-XML views.
+    pub(crate) ui_dialogue_speaker: Option<(u64, String)>,
     /// Where InjectUIXML and the menus' includes read files: the engine's archives and
     /// loose files. `None` headless: InjectUIXML then fails, InjectUIComponent works
     /// without includes.
@@ -3852,6 +3854,7 @@ impl<'a> Game<'a> {
             dialogue_serial: 0,
             wake_talk: None,
             ui_dialogue_hook: None,
+            ui_dialogue_speaker: None,
             ui_files: None,
             page_menu: None,
             closing_menu: None,

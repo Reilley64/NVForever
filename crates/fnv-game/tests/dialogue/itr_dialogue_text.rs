@@ -54,6 +54,46 @@ fn a_voiced_conversation_response_dispatches_the_file_path() {
 }
 
 #[test]
+fn npc_response_uses_the_recorded_speaker_without_changing_the_conversation_owner() {
+    struct Fixed;
+    impl VoiceLengths for Fixed {
+        fn response_seconds(&self, _: FormId, _: usize, _: Option<FormId>) -> Option<f64> { None }
+        fn response_path(&self, _: FormId, _: usize, base: Option<FormId>) -> Option<String> {
+            (base == Some(FormId(super::NPC2))).then(|| r"sound\voice\sample.esm\guestvoice\scene.ogg".into())
+        }
+    }
+
+    let mut f = fixture();
+    f.data.full_names.insert(FormId(super::NPC2), "Guest".into());
+    let mut g = game(&f);
+    g.voice = Some(Arc::new(Fixed));
+    let path = r"menus\dialog\dialog_menu.xml";
+    let src = fnv_ui::MemSource::default().with(path, r#"<menu name="DialogMenu"><class>&DialogMenu;</class>
+        <rect name="NOGLOW_BRANCH"><text name="DM_SpeakerNameLabel"></text></rect>
+    </menu>"#);
+    fnv_game::ui_loading::load(&mut g, Box::new(src), [path.to_string()]);
+    assert!(g.ui_tree.menu("DialogMenu").is_none());
+    g.run_query(r#"
+Begin Function {}
+SetOnNPCResponseEventHandler 1 (Begin Function {string_var line, string_var path, int emotion, int value, int number}
+    string_var sLabel
+    if eval sv_find "GuestVoice" path > -1
+        sLabel = GetName (EditorIDToFormID "Chatter")
+    else
+        Return
+    endif
+    SetUIStringAlt "DialogMenu\NOGLOW_BRANCH\DM_SpeakerNameLabel\string" (sLabel)
+End)
+End
+"#, Default::default()).unwrap();
+    assert!(g.jg8_listening(fnv_game::nvse_jg8::Ev::NpcResponse));
+    assert_eq!(g.start_dialogue(actor(), Some(FormId(super::T_GROUP))), Ok(FormId(super::GR_CREW)));
+    assert_eq!(g.dialogue.as_ref().unwrap().actor, actor());
+    assert_eq!(g.dialogue_speaker_label(), Some("Guest"));
+    assert_eq!(g.ui_tree.get_string("DialogMenu/NOGLOW_BRANCH/DM_SpeakerNameLabel/string").as_deref(), Some("Guest"));
+}
+
+#[test]
 fn an_unvoiced_world_response_dispatches_an_empty_path() {
     let f = fixture();
     let mut g = game(&f);
