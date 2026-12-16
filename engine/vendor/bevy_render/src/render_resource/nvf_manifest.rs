@@ -437,6 +437,7 @@ pub struct PipelineManifest {
     queue: Mutex<Queue>,
     loaded: AtomicBool,
     changed: AtomicBool,
+    pause_replay: AtomicBool,
     pub(crate) in_flight: AtomicU32,
     asks: AtomicU32,
     listed: AtomicU32,
@@ -474,6 +475,7 @@ impl PipelineManifest {
             queue: Mutex::default(),
             loaded: AtomicBool::new(false),
             changed: AtomicBool::new(false),
+            pause_replay: AtomicBool::new(false),
             in_flight: AtomicU32::new(0),
             asks: AtomicU32::new(0),
             listed: AtomicU32::new(0),
@@ -679,6 +681,12 @@ impl PipelineManifest {
         }
     }
 
+    /// Stop dispatching speculative builds without dropping queued recipes.
+    /// Already running jobs and requests from the game proceed normally.
+    pub fn pause_replay(&self, paused: bool) {
+        self.pause_replay.store(paused, Relaxed);
+    }
+
     /// The list's entries left to build or waiting for shaders.
     pub fn queued(&self) -> usize {
         let q = lock(&self.queue);
@@ -746,7 +754,7 @@ impl PipelineManifest {
         resolvable: impl Fn(&str) -> bool,
     ) -> Vec<Arc<Entry>> {
         let mut out = Vec::new();
-        if room == 0 || !self.loaded() {
+        if room == 0 || !self.loaded() || self.pause_replay.load(Relaxed) {
             return out;
         }
         let mut q = lock(&self.queue);
@@ -1046,6 +1054,21 @@ mod tests {
         assert!(same_modules(&[a.clone()], &[a.clone()]));
         assert!(!same_modules(&[a.clone()], &[b]), "equal values, other modules");
         assert!(!same_modules(&[a.clone()], &[a.clone(), a]));
+    }
+
+    #[test]
+    fn pausing_replay_keeps_unasked_recipes_and_serves_live_requests() {
+        let first = PipelineManifest::new();
+        first.ask(recipe("a", "s/a"), &[]);
+        first.ask(recipe("b", "s/b"), &[]);
+        let m = PipelineManifest::new();
+        m.load(&first.to_bytes());
+        m.pause_replay(true);
+        assert!(m.next(10, 1, |_| true).is_empty());
+        assert_eq!(m.queued(), 2);
+        assert!(matches!(m.ask(recipe("a", "s/a"), &[]), Some(Asked::Build(_))));
+        m.pause_replay(false);
+        assert_eq!(m.next(10, 1, |_| true).len(), 1);
     }
 
     #[test]

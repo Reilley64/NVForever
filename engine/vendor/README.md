@@ -1908,6 +1908,9 @@ each part marked by a comment starting `NVForever`:
   with a structure would be a frame error on a device without the feature. `Recipe`, `Layout`
   and `Stage` are exported (as `PipelineRecipe*`) for nvforever's tests, which build saved
   lists.
+- `PipelineManifest::pause_replay` stops dispatching speculative recipes without
+  discarding the list or blocking live pipeline requests. Linux adaptive streaming
+  uses it during play and resumes replay on loading screens and in menus.
 - Pipeline creates paced under loading screens on macOS (#5898/#5899), `NVForever` comments in
   `src/render_resource/pipeline_cache.rs`: `nvf_set_loading_screen(up)` (set by nvforever
   `world.rs` `loading_gate` on macOS while a start's or travel's screen is up) and
