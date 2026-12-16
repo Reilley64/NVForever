@@ -179,8 +179,13 @@ uGridsToLoad=5).
   (docs/design/loading-screen.md §1a, `NVF_START_POOL_PREP`). After it:
   - *Read-ahead.* The cells up to one step beyond the loaded ones (the 7 × 7 square
     around the camera's cell with `--radius 2`) are read on a worker thread: the
-    distinct models their references draw (`cell_models`) and their landscape (LAND
-    read, quadrant meshes built: `terrain::prepare_terrain`). Each model not prepared yet
+    distinct models their references draw (`cell_plan`) and their landscape (LAND
+    read, quadrant meshes built: `terrain::prepare_terrain`). For loaded cells and
+    interiors the worker passes decoded placements and shared base records to
+    `CellSpawn`. These use the session's plugin winners and base swaps, not live model
+    overrides. Spawn keeps reference order, checks enablement and overrides again, and
+    decodes any missing records without waiting. The records go away when the cell
+    finishes spawning or its work is discarded. Each model not prepared yet
     is then prepared on a worker thread (`ModelCtx::models_ready`): read, inflated,
     parsed, meshes built (tangents included: below), textures decoded. The worker puts its
     meshes, materials and skins under handles reserved from the asset stores; the main
