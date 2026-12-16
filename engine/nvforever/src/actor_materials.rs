@@ -265,7 +265,13 @@ pub(crate) fn append_weapon_material_values<'a>(
 /// objects, docs/spec-notes/nif.md §6 "Controllers outside sequences"]. Each shape is
 /// posed as an actor's clips pose theirs (its own copy of its material, fades and
 /// stealth fields kept), with the shape as its own root.
-pub fn pose_own(time: Res<Time>, mut shapes: Query<(Entity, &mut nvf_assets::actor::OwnMaterialTracks, Option<&mut ActorMaterials>)>, mut posing: Posing) {
+pub fn pose_own(
+    time: Res<Time>,
+    mut shapes: Query<(Entity, &mut nvf_assets::actor::OwnMaterialTracks, Option<&mut ActorMaterials>)>,
+    parents: Query<&ChildOf>,
+    speakers: Query<&crate::talk_clips::TalkClip>,
+    mut posing: Posing,
+) {
     let look_again = posing.tick();
     let dt = time.delta_secs();
     for (shape, mut own, am) in &mut shapes {
@@ -273,6 +279,14 @@ pub fn pose_own(time: Res<Time>, mut shapes: Query<(Entity, &mut nvf_assets::act
         let own = own.into_inner();
         let mut values = Vec::new();
         own.values(&mut values);
+        // A clamped copy of the Talking alpha track would hold the mouth
+        // open forever. Leave that channel to the actor, including its reset.
+        if own.tracks.iter().any(|t| {
+            t.target == MaterialTarget::Alpha && t.cycle.is_some_and(|c| c.cycle_type == 2)
+                && parents.iter_ancestors(shape).find_map(|e| speakers.get(e).ok()).is_some_and(|talk| talk.duplicates_track(t))
+        }) {
+            values.retain(|(_, target, ..)| *target != MaterialTarget::Alpha);
+        }
         match am {
             Some(mut am) => posing.pose(shape, &mut am, &values, look_again),
             None if values.is_empty() => {}
