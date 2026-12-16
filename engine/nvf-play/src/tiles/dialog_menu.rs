@@ -1150,6 +1150,10 @@ pub(crate) fn install_hook(mut script: ResMut<crate::script::ScriptState>, switc
 
 /// Remember the speaker's name, worked out with the world at hand, for [`boundary`].
 fn keep_speaker(game: &fnv_game::Game<'_>, view: Option<&MenuView>, written: &mut Written) {
+    // Never cache a script's response-specific label as the actor's normal name.
+    if game.dialogue_speaker_label().is_some() {
+        return;
+    }
     if let (Some(view), Some(c)) = (view, game.dialogue.as_ref()) {
         let who = crate::dialogue::speaker_form(c);
         if written.speaker.as_ref().is_none_or(|(form, name)| *form != who || *name != view.speaker) {
@@ -2412,6 +2416,41 @@ mod tests {
         assert_eq!(*app.world().resource::<DialogTiles>(), DialogTiles::default());
         assert!(!app.world().resource::<DialogTiles>().by_tiles());
         assert!(!app.world().resource::<DialogTiles>().drawn());
+    }
+
+    #[test]
+    fn a_scripted_speaker_name_reaches_the_vector_view_only_for_its_response() {
+        let mut app = lazy_sync_app();
+        let view = |app: &App| {
+            let game = &app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game;
+            crate::dialogue::view(game, app.world().resource::<crate::sim::SimState>()).unwrap()
+        };
+        let original = view(&app).speaker;
+        {
+            let mut script = app.world_mut().resource_mut::<crate::script::ScriptState>();
+            let game = &mut script.rt.as_mut().unwrap().game;
+            game.dialogue.as_mut().unwrap().line = Some(fnv_game::dialogue::Line {
+                topic: fnv_sim::FormId(0x100), info: fnv_sim::FormId(0x200), response: 0, remaining: 1.0,
+            });
+            game.note_dialog_menu_queried();
+        }
+        app.update();
+        {
+            let mut script = app.world_mut().resource_mut::<crate::script::ScriptState>();
+            let game = &mut script.rt.as_mut().unwrap().game;
+            game.run_source(r#"SetUIStringAlt "DialogMenu\NOGLOW_BRANCH\DM_SpeakerNameLabel\string" "Visitor""#, Default::default()).unwrap();
+        }
+        app.update();
+        assert_eq!(view(&app).speaker, "Visitor");
+        assert!(!app.world().resource::<DialogTiles>().by_tiles());
+        {
+            let mut script = app.world_mut().resource_mut::<crate::script::ScriptState>();
+            let game = &mut script.rt.as_mut().unwrap().game;
+            game.dialogue.as_mut().unwrap().line.as_mut().unwrap().response += 1;
+            game.dialogue_transition();
+        }
+        app.update();
+        assert_eq!(view(&app).speaker, original);
     }
 
     #[test]

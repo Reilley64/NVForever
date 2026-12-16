@@ -158,16 +158,16 @@ impl Game<'_> {
     /// A response of the player's conversation is said (`crate::dialogue`): its text, its
     /// voice file (when the host can name it, `voice::VoiceLengths::response_path`),
     /// emotion, emotion value and number; filtered by the emotion [documented].
-    pub(crate) fn jg8_npc_response(&mut self, speaker: FormId, info: FormId, index: usize, resp: &crate::data::Response) {
+    pub(crate) fn jg8_npc_response(&mut self, speaker: FormId, info: FormId, index: usize, fixed: Option<FormId>, resp: &crate::data::Response) {
         if !self.jg8_listening(Ev::NpcResponse) {
             return;
         }
-        let base = self.speaker_voice_base(speaker);
-        let path = self.voice.as_ref().and_then(|v| match self.voice_override(base) {
-            Some(vt) => v.response_path_in_voice(info, index, vt),
-            None => v.response_path(info, index, base),
-        });
-        let path = path.unwrap_or_default();
+        // A response handler may be the very first user of the lazily built menu.
+        if self.ui_tree.menu("DialogMenu").is_none() && self.ui_files.is_some() {
+            crate::ui_loading::prepare_opening(self, crate::game::menus::DIALOGUE);
+            self.ui_tree.update();
+        }
+        let path = self.response_voice_path(speaker, info, index, fixed, resp);
         let args = vec![XVal::Str(resp.text.clone()), XVal::Str(path), XVal::Num(f64::from(resp.emotion)), XVal::Num(f64::from(resp.emotion_value)), XVal::Num(f64::from(resp.number))];
         self.jg8_fire(Ev::NpcResponse, &[XVal::Num(f64::from(resp.emotion))], args);
     }
