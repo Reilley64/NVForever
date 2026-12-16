@@ -578,11 +578,10 @@ impl Pipelines {
         Self::draw_depth(encoder, &prepared.depth.create_view(&default()), &self.prepare_depth, &group);
     }
 
-    /// [`PreparedUpscale::depth`] (drawn by [`Self::corrected_depth`]) again as an R32Float
-    /// colour image, for an FSR given its images through a FidelityFX API library (fsr.rs,
-    /// ffx_api.rs `Frame::depth`; `fsr_depth.wgsl` `depth_as_color`).
-    pub(crate) fn depth_as_color(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, prepared: &PreparedUpscale, target: &wgpu::Texture) {
-        let group = self.depth_group(device, prepared, &prepared.depth.create_view(&default()));
+    /// Correct the original prepass depth directly into the FidelityFX API's R32Float
+    /// input, without writing and re-reading an intermediate depth attachment.
+    pub(crate) fn depth_as_color(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, prepared: &PreparedUpscale, depth: &wgpu::Texture, target: &wgpu::Texture) {
+        let group = self.depth_group(device, prepared, &depth.create_view(&default()));
         let target = target.create_view(&default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("fsr_depth_as_color"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],

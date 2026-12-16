@@ -14,7 +14,7 @@ const FIRST_PERSON_DEPTH_SHARE: f32 = 0.015625;
     return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
 }
 
-@fragment fn prepare_depth(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
+fn corrected_depth(p: vec4<f32>) -> f32 {
     let z = textureLoad(source, vec2<i32>(p.xy), 0);
     // nvf_assets::first_person_depth::unsqueeze: a value in the squeezed share is a
     // first-person shape, returned to the depth it was squeezed from.
@@ -22,13 +22,16 @@ const FIRST_PERSON_DEPTH_SHARE: f32 = 0.015625;
     return z;
 }
 
+@fragment fn prepare_depth(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
+    return corrected_depth(p);
+}
+
 @fragment fn expand_depth(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
     let at = min(vec2<u32>(p.xy * vec2<f32>(resolution.xy) / vec2<f32>(resolution.zw)), resolution.xy - vec2<u32>(1u));
     return textureLoad(source, vec2<i32>(at), 0);
 }
 
-// FSR's depth (`prepare_depth`'s output) again as a colour value, for an upscaler that is
-// given its images through the FidelityFX API (ffx_api.rs).
+// The same correction, directly into the FidelityFX API's R32Float image.
 @fragment fn depth_as_color(@builtin(position) p: vec4<f32>) -> @location(0) f32 {
-    return textureLoad(source, vec2<i32>(p.xy), 0);
+    return corrected_depth(p);
 }
