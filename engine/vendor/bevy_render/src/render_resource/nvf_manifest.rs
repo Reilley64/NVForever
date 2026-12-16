@@ -1066,7 +1066,8 @@ mod tests {
         m.pause_replay(true);
         assert!(m.next(10, 1, |_| true).is_empty());
         assert_eq!(m.queued(), 2);
-        assert!(matches!(m.ask(recipe("a", "s/a"), &[]), Some(Asked::Build(_))));
+        // Dropping an unfinished claim would return its slot to Idle.
+        let Some(Asked::Build(_claim)) = m.ask(recipe("a", "s/a"), &[]) else { panic!() };
         m.pause_replay(false);
         assert_eq!(m.next(10, 1, |_| true).len(), 1);
     }
