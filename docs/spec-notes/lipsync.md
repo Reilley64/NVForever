@@ -550,17 +550,20 @@ emotions) or about other heads (female, old, child, ghoul).
   `##TalkButtons:0`. The protectron's `Dome` (1.945 → 0), robobrain's `brain_talk:0`
   (0 → 0.494) and Liberty Prime's `Visor` (0.29 → 0.529) are two-key ramps.
 
-**What it means** [hypothesis]: the sequences are scales from quiet to loud rather than
-loops: Mr. House's rises steadily, the others are ramps, and five are as short as five
-frames. The game would set the sequence's time from how loud the speaker is at the
-moment. What it reads (the sound's amplitude, or the `.lip`) is not known
-(observer-checks.md 59).
+**Creature speech** [retail comparison, FalloutNV.exe 1.4.0.525]: the timeline
+is a mouth-opening scale, not a loop or the sound's volume. Actor::UpdateAnimation
+(0x00888070) steps the lip data every 33 ms. LipSynchAnim::GetPuppetValue
+(0x004D50E0) subtracts the starting frame, selects the first strongest weighted
+phoneme of 16 (weights at 0x01189230), then averages **that channel** over the
+current and two frames on each side and applies its weight. At the edges it
+averages with the preceding frame, or the next on frame zero, or uses a lone
+frame as is. Outside the file the result is zero. Animation::SetLipTime
+(0x0049BDC0) clears Talking at zero. This is not the FaceGen path.
 
 **Built** (`engine/nvforever/src/talk_clips.rs`) [engine choices where marked]:
 
 - A creature whose skeleton folder has a `talking.kf` plays `Talking` on blend layer 7
-  while it says a line, and nothing between lines (the idle's values come back: the
-  chest goes dark).
+  for positive levels only. At zero and between lines the idle takes over.
 - [observed: OldWorldBlues - Main.bsa and OWB Brain Bots Lip Sync Animation, Nexus
   74239] The add-on's creature tree is under `meshes\nvdlc03`. Both ship a brainbot
   `talking.kf`; only the replacement has an alpha track on `##MonitorB_Mouth:0`,
@@ -568,10 +571,12 @@ moment. What it reads (the sound's amplitude, or the `.lip`) is not known
   creature trees use loose or mod-archive clips, leaving stock DLC presentation alone.
   If playback used another base's fixed-speaker recording, drive the one loaded talking
   rig of that base, retaining the conversation owner if there is no unique match.
-- The sequence's time is the line's level now, 0 to 1 of the sequence: the largest of
-  the sixteen mouth-shape weights of the line's `.lip` at the sound's time (§2.4)
-  [engine choice: the `.lip` stands for the loudness]. Victor's lines all have one
-  (487 `.lip` files under `robotvictor`); a line whose sound has no `.lip` holds 0.5.
+- The replacement mouth also carries a clamped copy of the same alpha curve.
+  Do not play that copy on the mesh's independent clock: it would leave the
+  closed-mouth overlay hidden after 0.0416 s even on a silent speaker.
+- The sequence's time follows the puppet value above on the voice playback clock.
+  Victor's lines all have lip files (487 under `robotvictor`); a line whose
+  sound has no `.lip` still holds 0.5 [engine choice].
   A response with no sound file at all (none in the voice archives for that speaker)
   does not light the speaker: only a sound being said drives the sequence.
 - The bone tracks play too, except the accumulation root and `Bip01 NonAccum` [design:

@@ -11,13 +11,8 @@
 //!   wear) and its face `Screen01:0`, Mr. House's `##TalkButtons:0`, the protectron's
 //!   `Dome`. The idles hold those lights where they rest: the Securitron's `mtidle.kf`
 //!   keeps the chest light at 0 (dark) with priority 0, `Talking` drives it with 85.
-//! - **Time from the voice** [hypothesis]: Mr. House's `##TalkButtons:0` rises steadily
-//!   from 0.04 to 1.0 over the 0.17 s, the protectron's, robobrain's and Liberty Prime's
-//!   tracks are two-key ramps: the sequence reads as a scale from quiet to loud rather
-//!   than a loop. So the sequence's time is the line's loudness now, taken from its
-//!   `.lip`: the largest mouth-shape weight of the frame (0 to 1 of the sequence)
-//!   [engine choice: the `.lip` stands for the sound's loudness; observer-checks.md asks
-//!   what the game reads]. A line whose sound has no `.lip` holds the middle
+//! - **Time from the voice**: the creature puppet value of the line's `.lip`
+//!   selects the phase. Zero clears the layer. A line without a `.lip` holds the middle
 //!   ([`NO_LIP_LEVEL`]); a response with no sound file does not light the speaker
 //!   (`nvf_play::voice` reports no sound path for it).
 //! - **What plays**: the sequence's material tracks and its bone tracks, without the
@@ -33,7 +28,7 @@ use bevy::prelude::*;
 use fnv_sim::FormId;
 use fnv_voice::lip::{Lip, PHONEMES};
 use nvf_assets::actor::{bind_clip, ActorCtx, ActorParts};
-use nvf_assets::anim_play::{BlendPlayer, BoundClip, Clip, Layer};
+use nvf_assets::anim_play::{BlendPlayer, BoundClip, Clip, Layer, MaterialTrack};
 use nvf_assets::model::ModelCtx;
 use nvf_play::voice::VoiceState;
 use std::collections::HashMap;
@@ -81,9 +76,17 @@ struct Line {
 }
 
 impl TalkClip {
-    /// The sequence as [`TALK_LAYER`] while a line is said, else nothing there.
+    /// A part may repeat the same alpha curve as the Talking sequence. Only
+    /// the voice should play it, not the time since the mesh was loaded.
+    pub(crate) fn duplicates_track(&self, own: &MaterialTrack) -> bool {
+        self.clip.clip.materials.iter().any(|t| {
+            t.target == own.target && t.shape.eq_ignore_ascii_case(&own.shape) && t.values == own.values
+        })
+    }
+
+    /// A silent frame releases the layer just like the end of the line.
     pub fn layers(&self, player: &mut BlendPlayer) {
-        player.layers[TALK_LAYER] = self.level.map(|l| Layer { clip: self.clip.clone(), phase: l.clamp(0.0, 0.999), weight: 1.0 });
+        player.layers[TALK_LAYER] = self.level.filter(|&l| l > 0.0).map(|l| Layer { clip: self.clip.clone(), phase: l.min(1.0), weight: 1.0 });
     }
 }
 
@@ -128,11 +131,39 @@ pub fn without_carriers(clip: &Clip) -> Clip {
     c
 }
 
-/// The level of a line `t` seconds into its sound: the largest mouth-shape weight of its
-/// `.lip` then, 0 before the sound starts and after its last frame.
+/// Retail creature puppet weights in .lip phoneme order (Aah through W).
+/// A closed-lip consonant can be the strongest facial pose without opening a mouth.
+const PUPPET_WEIGHTS: [f32; PHONEMES] = [
+    0.70, 0.95, 0.0, 0.0, 0.0, 0.40, 0.40, 0.0, 0.60, 0.0, 0.0, 0.60, 0.95, 0.20, 0.20, 0.40,
+];
+
+/// Creature speech steps every 33 ms, unlike the interpolated FaceGen channels.
+/// Choose the strongest weighted phoneme first, then smooth just that channel.
 pub fn level_at(lip: &Lip, t: f64) -> f32 {
-    let w = if t < 0.0 { None } else { lip.sample(t) };
-    w.map_or(0.0, |w| w[..PHONEMES].iter().fold(0.0f32, |a, &x| a.max(x)).clamp(0.0, 1.0))
+    if !t.is_finite() || t < 0.0 {
+        return 0.0;
+    }
+    let step = (t * 1000.0) as u32 / 33;
+    let Ok(i) = usize::try_from(i64::from(step) - i64::from(lip.start_frame)) else { return 0.0 };
+    let frames = &lip.frames;
+    let Some(frame) = frames.get(i) else { return 0.0 };
+    let mut best = 0;
+    for j in 1..PHONEMES {
+        if frame[j] * PUPPET_WEIGHTS[j] > frame[best] * PUPPET_WEIGHTS[best] {
+            best = j;
+        }
+    }
+    let value = frame[best];
+    let smoothed = if i >= 2 && i + 2 < frames.len() {
+        (value + frames[i - 1][best] + frames[i + 1][best] + frames[i - 2][best] + frames[i + 2][best]) / 5.0
+    } else if i > 0 {
+        (value + frames[i - 1][best]) / 2.0
+    } else if frames.len() > 1 {
+        (value + frames[1][best]) / 2.0
+    } else {
+        value
+    };
+    smoothed * PUPPET_WEIGHTS[best]
 }
 
 type Fresh<'w> = (Entity, &'w ActorRig);
@@ -247,15 +278,37 @@ mod tests {
     use fnv_voice::lip::CHANNELS;
 
     #[test]
-    fn the_level_is_the_widest_mouth_shape_of_the_frame() {
-        let mut a = [0.0; CHANNELS];
-        a[0] = 0.25;
-        a[3] = 0.75;
-        a[PHONEMES] = 1.0; // a blink, not a mouth shape
-        let lip = Lip { version: 1, flag: 1, start_frame: 0, frames: vec![a, [0.0; CHANNELS]] };
-        assert!((level_at(&lip, 0.0) - 0.75).abs() < 1e-6);
-        assert_eq!(level_at(&lip, -0.1), 0.0);
-        assert_eq!(level_at(&lip, 10.0), 0.0);
+    fn puppet_weights_the_phonemes_before_choosing_one() {
+        let mut frame = [0.0; CHANNELS];
+        frame[2] = 1.0; // B/M/P: lips together
+        frame[PHONEMES] = 1.0; // blink
+        let mut lip = Lip { version: 1, flag: 1, start_frame: 0, frames: vec![frame] };
+        assert_eq!(level_at(&lip, 0.0), 0.0);
+        lip.frames[0][0] = 0.5; // Aah: 0.35
+        lip.frames[0][5] = 0.8; // Ee: 0.32
+        assert_eq!(level_at(&lip, 0.0), 0.35);
+        assert_eq!(level_at(&lip, 0.033), 0.0);
+    }
+
+    #[test]
+    fn puppet_smooths_only_the_winning_channel_at_integer_33ms_steps() {
+        let mut frames = vec![[0.0; CHANNELS]; 5];
+        for f in &mut frames {
+            f[1] = 1.0;
+        }
+        frames[2][1] = 0.0;
+        frames[2][0] = 1.0;
+        let mut lip = Lip { version: 1, flag: 1, start_frame: 1, frames };
+        assert_eq!(level_at(&lip, 0.0329), 0.0);
+        assert_eq!(level_at(&lip, 0.033), 0.95);
+        assert_eq!(level_at(&lip, 0.0989), 0.95);
+        assert_eq!(level_at(&lip, 0.099), 0.7 / 5.0);
+        assert_eq!(level_at(&lip, 0.132), 0.95 / 2.0);
+        assert_eq!(level_at(&lip, 0.165), 0.95);
+        assert_eq!(level_at(&lip, 0.198), 0.0);
+        lip.start_frame = -2;
+        assert_eq!(level_at(&lip, -0.01), 0.0);
+        assert_eq!(level_at(&lip, 0.0), 0.7 / 5.0);
     }
 
     #[test]
@@ -297,24 +350,44 @@ mod tests {
     }
 
     #[test]
-    fn a_talking_alpha_track_drives_a_shape_even_without_a_matching_bone() {
+    fn a_talking_alpha_track_opens_and_resets_the_mouth_without_a_matching_bone() {
         use fnv_nif::anim::{Channel, Key, KeyKind, Keys, ValueTrack};
-        use nvf_assets::anim_play::{MaterialTarget, MaterialTrack};
+        use nvf_assets::anim_play::MaterialTarget;
         let key = |time, alpha| Key { time, value: [alpha], forward: [0.0], backward: [0.0], tbc: [0.0; 3] };
         let keys = Keys { kind: KeyKind::Constant, keys: vec![key(0.0, 1.0), key(0.2, 0.0)] };
         let track = MaterialTrack {
             shape: "Closed:0".into(), target: MaterialTarget::Alpha, priority: 0, cycle: None,
             values: Arc::new(ValueTrack::Float(Channel::Keys(keys))),
         };
-        let clip = without_carriers(&Clip::from_controllers(vec![track], Vec::new(), Vec::new()));
-        let mut talk = TalkClip { clip: Arc::new(BoundClip::bind(Arc::new(clip), |_| None)), level: None, line: None };
-        let mut player = BlendPlayer::new(Vec::new(), Arc::new(Vec::new()));
-        for (level, alpha) in [(Some(0.0), Some(1.0)), (Some(0.8), Some(0.0)), (None, None)] {
+        let clip = without_carriers(&Clip::from_controllers(vec![track.clone()], Vec::new(), Vec::new()));
+        let talk = TalkClip { clip: Arc::new(BoundClip::bind(Arc::new(clip), |_| None)), level: None, line: None };
+        // The mesh has a second copy of the alpha curve. Left to its own
+        // clock it clamps at zero, hiding the closed mouth even between lines.
+        use nvf_assets::actor::{OwnMaterialTracks, ShapeName};
+        use nvf_assets::material_anim::{Look, StoredLook};
+        use nvf_assets::NifMaterial;
+        let mut app = App::new();
+        app.init_resource::<Assets<NifMaterial>>().init_resource::<Time>()
+            .add_systems(Update, (crate::actor_materials::pose, crate::actor_materials::pose_own).chain());
+        let shared = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial::default());
+        let actor = app.world_mut().spawn(talk).id();
+        let mut own = track;
+        own.cycle = Some(nvf_assets::anim_play::OwnCycle { start: 0.0, stop: 1.0, frequency: 1.0, phase: 0.0, cycle_type: 2 });
+        let shape = app.world_mut().spawn((
+            MeshMaterial3d(shared), ShapeName("closed:0".into()), ChildOf(actor),
+            StoredLook(Look::stored([0.0; 3], 1.0, 1.0)),
+            OwnMaterialTracks { tracks: Arc::new(vec![own]), clock: 2.0 },
+        )).id();
+        for (level, alpha) in [(None, 1.0), (Some(0.8), 0.0), (Some(0.0), 1.0), (Some(0.8), 0.0), (None, 1.0)] {
+            let mut player = BlendPlayer::new(Vec::new(), Arc::new(Vec::new()));
+            let mut talk = app.world_mut().get_mut::<TalkClip>(actor).unwrap();
             talk.level = level;
             talk.layers(&mut player);
-            let mut values = Vec::new();
-            nvf_assets::material_anim::actor_material_values(&player, &mut values);
-            assert_eq!(values.iter().find(|v| v.0 == "Closed:0" && v.1 == MaterialTarget::Alpha).map(|v| v.2[0]), alpha);
+            assert_eq!(player.layers[TALK_LAYER].is_some(), level == Some(0.8));
+            app.world_mut().entity_mut(actor).insert(player);
+            app.update();
+            let handle = &app.world().get::<MeshMaterial3d<NifMaterial>>(shape).unwrap().0;
+            assert_eq!(app.world().resource::<Assets<NifMaterial>>().get(handle).unwrap().base.base_color.alpha(), alpha, "{level:?}");
         }
     }
 }
