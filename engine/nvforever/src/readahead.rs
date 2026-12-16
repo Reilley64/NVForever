@@ -358,6 +358,22 @@ pub struct ReadAhead {
 type CellActors = Vec<(u32, u32, bool)>;
 
 impl ReadAhead {
+    /// Cache one square's placement metadata before it joins the actor
+    /// read-ahead ring. Don't request parts or mark any resident present.
+    pub(crate) fn prepare_edge(&mut self, world: &WorldData, centre: (i32, i32), radius: i32, (dx, dy): (i32, i32)) {
+        if self.off || self.cell_actors.0 != world.world {
+            return;
+        }
+        let ring = radius + 1;
+        for i in -ring..=ring {
+            let g = (centre.0 + dx * (ring + 1) + dy * i, centre.1 + dy * (ring + 1) + dx * i);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.cell_actors.1.entry(g) {
+                slot.insert(grid_actors(world, g));
+                break;
+            }
+        }
+    }
+
     fn collect_anims(&mut self) {
         self.anims.retain_mut(|(key, task)| {
             if check_ready(task).is_some() {
@@ -911,6 +927,18 @@ mod tests {
             stats
         }).unwrap();
         assert_eq!((stats.animated, stats.armed), (1, 1));
+    }
+
+    #[test]
+    fn approaching_an_edge_only_caches_one_new_actor_square_per_frame() {
+        let world = crate::outfits::tests::empty_world_data();
+        let mut ahead = ReadAhead::default();
+        for n in 1..=8 {
+            ahead.prepare_edge(&world, (-2, 4), 2, (-1, 0));
+            assert_eq!(ahead.cell_actors.1.len(), n.min(7));
+        }
+        assert!((1..=7).all(|y| ahead.cell_actors.1.contains_key(&(-6, y))));
+        assert!(ahead.jobs.is_empty() && ahead.centre.is_none());
     }
 
     #[test]
