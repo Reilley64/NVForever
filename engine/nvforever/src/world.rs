@@ -582,7 +582,7 @@ pub fn stream(
         let slice = pace.queued_time(StreamQueue::Cells, SPAWN_BUDGET, streamer.ahead.spawn_pending, urgent);
         // The deadline only sees command creation. Applying those commands
         // and extracting new meshes cost the following schedules too.
-        if stagger { slice.min(std::time::Duration::from_micros(750)) } else { slice }
+        if stagger { slice.min(std::time::Duration::from_micros(500)) } else { slice }
     } else {
         LOADING_SCREEN_FRAME
     };
@@ -1848,7 +1848,12 @@ pub fn take_cell_work(
         // admission slice when a cell or a placed actor is waiting for results.
         let pending = models.cache.in_flight() != 0;
         let urgent = pending && (!streamer.ahead.waiting.is_empty() || !streamer.waiting.is_empty());
-        Some(pace.queued_time(StreamQueue::Models, TAKE_IN_BUDGET, pending, urgent))
+        let slice = pace.queued_time(StreamQueue::Models, TAKE_IN_BUDGET, pending, urgent);
+        // Asset insertion also queues render work. Spread fresh exterior
+        // prefetch batches, but don't hold up a cell, actor or loading screen.
+        let spread = pending && streamer.interior.is_none() && pace.stagger(StreamQueue::Models, urgent)
+            && crate::readahead::actors_waiting() == 0;
+        Some(if spread { slice.min(std::time::Duration::from_micros(250)) } else { slice })
     } else if stream_pool_wait() && unseen {
         // Behind a loading screen: bound per-frame asset insertions so draining a large
         // read-pool burst never freezes a frame [design].
