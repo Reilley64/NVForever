@@ -182,6 +182,7 @@ pub static SWAPCHAIN_WAITS: SwapchainWaits = SwapchainWaits {
 /// `get_current_texture`, its time added to [`SWAPCHAIN_WAITS`].
 fn timed_get_current_texture(surface: &wgpu::Surface<'static>) -> wgpu::CurrentSurfaceTexture {
     let started = std::time::Instant::now();
+    let _cost=crate::pipelined_rendering::probe::time(6);
     let texture = surface.get_current_texture();
     SWAPCHAIN_WAITS.add_acquire(started.elapsed());
     texture

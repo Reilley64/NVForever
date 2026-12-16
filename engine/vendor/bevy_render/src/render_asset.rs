@@ -411,6 +411,7 @@ pub fn prepare_assets<A: RenderAsset>(
     param: StaticSystemParam<<A as RenderAsset>::Param>,
     bpf: Res<RenderAssetBytesPerFrameLimiter>,
 ) {
+    let _t=crate::pipelined_rendering::probe::time(if core::any::type_name::<A>().ends_with("GpuImage") {1} else {2});
     let mut wrote_asset_count = 0;
 
     let mut param = param.into_inner();

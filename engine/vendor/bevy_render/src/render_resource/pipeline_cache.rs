@@ -1213,6 +1213,7 @@ impl PipelineCache {
     ///
     /// [`RenderSystems::Render`]: crate::RenderSystems::Render
     pub fn process_queue(&mut self) {
+        let _t=crate::pipelined_rendering::probe::time(7);
         self.nvf_feed_manifest();
         let mut waiting_pipelines = mem::take(&mut self.waiting_pipelines);
         let mut pipelines = mem::take(&mut self.pipelines);

@@ -200,6 +200,7 @@ impl Plugin for PipelinedRenderingPlugin {
                         #[cfg(feature = "trace")]
                         let _sub_app_span =
                             bevy_log::info_span!("sub app", name = ?RenderApp).entered();
+                        let _timed=probe::time(0);
                         render_app.update();
                     }
 
@@ -216,7 +217,37 @@ impl Plugin for PipelinedRenderingPlugin {
 
 // This function waits for the rendering world to be received,
 // runs extract, and then sends the rendering world back to the render thread.
+
+// Release diagnostic: one in-flight render, sampled only on handoff.
+pub mod probe {
+    use std::sync::{Mutex,atomic::{AtomicU64, Ordering::Relaxed}};
+    use std::time::Instant;
+    static COST: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+    static ROWS: Mutex<Vec<[u64; 13]>> = Mutex::new(Vec::new());
+    pub struct Timer(usize,Instant);
+    impl Drop for Timer {
+        fn drop(&mut self) { COST[self.0].fetch_add(self.1.elapsed().as_micros() as u64,Relaxed); }
+    }
+    pub fn time(i:usize) -> Timer {Timer(i,Instant::now())}
+    pub fn record(frame:u64, wait:u64, extract:u64, now:u64, end:u64) {
+        let mut row=[0;13];
+        row[..5].copy_from_slice(&[frame,wait,extract,now,end]);
+        for i in 0..8 {row[5+i]=COST[i].swap(0,Relaxed);}
+        let mut rows=ROWS.lock().unwrap();
+        if rows.len()<12000 { rows.push(row); }
+    }
+    pub fn dump() {
+        for r in ROWS.lock().unwrap().iter() { bevy_log::info!("render-cost: {r:?}"); }
+    }
+    pub fn stamp()->u64 {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_micros() as u64
+    }
+}
+
 fn renderer_extract(app_world: &mut World, _world: &mut World) {
+    let frame = app_world.get_resource::<bevy_diagnostic::FrameCount>().map_or(0,|f| f.0 as u64);
+    let start=probe::stamp();
     app_world.resource_scope(|world, main_thread_executor: Mut<MainThreadExecutor>| {
         world.resource_scope(|world, mut render_channels: Mut<RenderAppChannels>| {
             // we use a scope here to run any main thread tasks that the render world still needs to run
@@ -228,7 +259,10 @@ fn renderer_extract(app_world: &mut World, _world: &mut World) {
                 .pop()
                 .unwrap()
             {
+                let ready=probe::stamp();
                 render_app.extract(world);
+                let done=probe::stamp();
+                probe::record(frame,ready-start,done-ready,start,done);
 
                 render_channels.send_blocking(render_app);
             } else {

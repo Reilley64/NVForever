@@ -456,6 +456,7 @@ impl Plugin for PipelineDiskCachePlugin {
 /// The warm-up is over: the list's pool has built everything it read (or, without a list,
 /// the first loading screen came down), or the run ends normally. Its mark goes.
 fn end_warming(mut exit: MessageReader<AppExit>, mut disk: ResMut<DiskCache>) {
+    let _w=crate::stream_pace::costs::Timed(&crate::stream_pace::costs::WARM,Instant::now());
     let exiting = exit.read().next().is_some();
     if disk.warming.is_none() {
         return;
@@ -689,6 +690,7 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
         info!("entry diagnostics: omit pipeline writes={omit}");
         omit
     });
+    let _q=crate::stream_pace::costs::Timed(&crate::stream_pace::costs::QUIET,Instant::now());
     if *OMIT { return; }
     let Some(gate) = gate else { return };
     let now = Instant::now();
@@ -727,7 +729,14 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
     // Run disk serialization & ~96 MiB writes on a dedicated background thread rather than
     // `IoTaskPool` so asset/texture/sound streaming never queues behind cache flushes [design].
     let guard = ClearOnDrop(writing);
+    let parts=std::env::var("NVF_ENTRY_WRITE").unwrap_or_else(|_|"dcl".into());
+    info!("probe writes: {parts}");
     let save = move || {
+        use crate::stream_pace::costs::MEDIA;
+        MEDIA.store(1,Relaxed);
+        let driver=driver.filter(|_| parts.contains('d'));
+        let composed=composed.filter(|_| parts.contains('c'));
+        let list=list.filter(|_| parts.contains('l'));
         // Clear on completion, unwind or failure to start.
         let _writing = guard;
         // `get_data` is a driver call: not while the device is being switched (the gate
@@ -738,13 +747,17 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cache.get_data().map(|d| (d, file))
         });
+        MEDIA.store(2,Relaxed);
         if let Some((data, file)) = data {
             save_driver(&data, &file, &driver_saved, asked);
         }
+        MEDIA.store(3,Relaxed);
         if let Some((store, file)) = composed {
             let began = Instant::now();
             let body = store.to_bytes();
+            MEDIA.store(4,Relaxed);
             let hash = bevy::shader::nvf_composed::source_hash(&body);
+            MEDIA.store(5,Relaxed);
             match write_trailed(&file, &body, hash) {
                 Ok(()) => info!(
                     "composed shaders: saved {} ({} bytes; {} used again and {} composed this run) in {:.0} ms to {}",
@@ -758,9 +771,11 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
                 Err(e) => warn!("composed shaders: not saved to {}: {e}", file.display()),
             }
         }
+        MEDIA.store(6,Relaxed);
         if let Some((list, file)) = list {
             save_list(&list, &file, at_screen_end);
         }
+        MEDIA.store(0,Relaxed);
     };
     // Starting an OS thread can itself stall Last. The pool launches
     // the writer but never waits for the driver, serialization or disk.

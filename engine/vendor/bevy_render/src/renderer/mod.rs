@@ -91,7 +91,9 @@ pub fn render_system(
     #[cfg(feature = "trace")]
     let _span = info_span!("main_render_schedule").entered();
 
+    let graph=crate::pipelined_rendering::probe::time(3);
     world.run_schedule(RenderGraph);
+    drop(graph);
 
     {
         let render_device = world.resource::<RenderDevice>();
@@ -103,6 +105,7 @@ pub fn render_system(
         crate::view::screenshot::submit_screenshot_commands(world, screenshot_state, &mut encoder);
         crate::gpu_readback::submit_readback_commands(world, &mut encoder);
 
+        let _t=crate::pipelined_rendering::probe::time(5);
         render_queue.submit([encoder.finish()]);
     }
 
@@ -120,6 +123,7 @@ pub fn render_system(
                 });
 
                 if view_needs_present || window.needs_initial_present {
+                    let _t=crate::pipelined_rendering::probe::time(4);
                     window.present(&render_queue);
                     window.needs_initial_present = false;
                 }

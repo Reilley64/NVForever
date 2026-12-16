@@ -385,6 +385,25 @@ pub(crate) mod costs {
     pub static PARTS: AtomicU64 = AtomicU64::new(0);
     pub static STARTS: AtomicU64 = AtomicU64::new(0);
     pub static LIST: AtomicU64 = AtomicU64::new(0);
+
+    static TIMES: std::sync::Mutex<Vec<[u64; 24]>> = std::sync::Mutex::new(Vec::new());
+    static LAST_CPU: std::sync::Mutex<[u64; 7]> = std::sync::Mutex::new([0;7]);
+    pub static WARM: AtomicU64=AtomicU64::new(0);
+    pub static QUIET: AtomicU64=AtomicU64::new(0);
+    pub static MEDIA: AtomicU64=AtomicU64::new(0);
+    pub fn usage() -> [u64;7] {
+        #[cfg(target_os="linux")]
+        {
+            let mut raw = std::mem::MaybeUninit::<libc::rusage>::uninit();
+            // SAFETY: writable rusage, read only on success.
+            if unsafe { libc::getrusage(libc::RUSAGE_THREAD,raw.as_mut_ptr()) }==0 {
+                let r=unsafe { raw.assume_init() };
+                let us=|t:libc::timeval| (t.tv_sec*1000000+t.tv_usec) as u64;
+                return [us(r.ru_utime),us(r.ru_stime),r.ru_minflt as u64,r.ru_majflt as u64,r.ru_nvcsw as u64,r.ru_nivcsw as u64,r.ru_inblock as u64];
+            }
+        }
+        [0;7]
+    }
     static PHASES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
     #[derive(bevy::ecs::schedule::ScheduleLabel, Hash, PartialEq, Eq, Debug, Clone)]
     struct Mark(usize);
@@ -400,7 +419,10 @@ pub(crate) mod costs {
                     2 => order.insert_after(Update, Mark(i)),
                     _ => order.insert_after(PostUpdate, Mark(i)),
                 }
-                app.add_systems(Mark(i), move || { PHASES[i].store(stamp(), Ordering::Relaxed); });
+                app.add_systems(Mark(i), move || {
+                    PHASES[i].store(stamp(), Ordering::Relaxed);
+                    if i==3 { *LAST_CPU.lock().unwrap()=usage(); }
+                });
             }
         }
     }
@@ -435,10 +457,19 @@ pub(crate) mod costs {
             extra[..5].copy_from_slice(&[row[0], p[1].saturating_sub(p[0]), p[2].saturating_sub(p[1]), p[3].saturating_sub(p[2]), now.saturating_sub(p[3])]);
             extra[5..].copy_from_slice(&nvf_play::entry_timing::take());
             EXTRAS.lock().unwrap().push(extra);
+            let mut v=[0;24];
+            v[..5].copy_from_slice(&[row[0],bevy::render::pipelined_rendering::probe::stamp(),take(&WARM),take(&QUIET),MEDIA.load(Ordering::Relaxed)]);
+            v[5..9].copy_from_slice(&p);
+            v[9]=now;
+            v[10..17].copy_from_slice(&*LAST_CPU.lock().unwrap());
+            v[17..24].copy_from_slice(&usage());
+            TIMES.lock().unwrap().push(v);
         }
     }
     pub fn dump() {
         for r in RECORDS.lock().unwrap().iter() { info!("entry-cost: {r:?}"); }
+        bevy::render::pipelined_rendering::probe::dump();
+        for r in TIMES.lock().unwrap().iter() { info!("wall-cost: {r:?}"); }
         for r in EXTRAS.lock().unwrap().iter() { info!("phase-cost: {r:?}"); }
     }
 }
