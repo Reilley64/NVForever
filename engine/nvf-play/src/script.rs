@@ -3605,7 +3605,10 @@ pub(crate) fn run_scripts(
                         screen.black_next = true;
                         info!("seamless: door 0x{d:08X}, activated by a script, travels behind black");
                     }
-                    travel.write(TravelRequest(t));
+                    let id = travel.write(TravelRequest(t));
+                    if door.is_none() {
+                        screen.scripted_move = Some(id);
+                    }
                 }
             }
             ScriptEffect::OpenContainer(c) => {

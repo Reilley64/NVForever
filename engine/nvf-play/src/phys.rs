@@ -2891,16 +2891,25 @@ impl PhysState {
     /// `feet` comes to rest: `fnv_phys`'s arrival rule, the one `fnvtool sim run` applies
     /// (physics.md §6.2).
     pub fn arrive_player(&mut self, feet: [f32; 3]) -> Arrival {
+        let arrival = self.player_arrival(feet);
+        self.place_arrival(arrival);
+        arrival
+    }
+
+    fn player_arrival(&mut self, feet: [f32; 3]) -> Arrival {
         let params = self.player.as_ref().map_or_else(CharacterParams::default, |c| c.params);
         let mut filter = Filter { exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
         if let Some(c) = &self.player {
             filter.exclude.push(c.key());
         }
-        let a = self.world.arrival(feet, &params, &filter);
+        self.world.arrival(feet, &params, &filter)
+    }
+
+    fn place_arrival(&mut self, a: Arrival) {
         match self.player.as_mut() {
             Some(c) => self.world.place_character(c, a.feet),
             None => {
-                let mut ch = self.world.add_character(0, params, a.feet);
+                let mut ch = self.world.add_character(0, CharacterParams::default(), a.feet);
                 ch.hold_when_stuck_same_input = true;
                 // Freed when pinned by the feet under an overhanging edge (#6935).
                 ch.free_when_pinned = true;
@@ -2910,7 +2919,25 @@ impl PhysState {
         self.stands_placed(a.support.is_some());
         self.prev_feet = a.feet;
         self.stepper = Stepper::default();
-        a
+    }
+
+    /// A script can move the player on the live geometry only in the same cell.
+    /// Probe support before changing anything: a missing floor still needs the
+    /// full travel path (including its interior safety checks).
+    pub(crate) fn try_local_move(&mut self, here: Location, t: Travel, player: &mut Player) -> bool {
+        let Some(c) = &self.player else { return false };
+        if t.destination(here) != here || here.world != self.worldspace || here.interior.map_or(Space::Exterior, Space::Interior) != self.space
+            || self.placed_at.is_none() || self.cell_at(c.feet) != self.cell_at(t.feet) || !self.ready_around(t.feet)
+        {
+            return false;
+        }
+        let arrival = self.player_arrival(t.feet);
+        if arrival.support.is_none() {
+            return false;
+        }
+        self.place_arrival(arrival);
+        finish_arrival(self, player, t, arrival.feet);
+        true
     }
 }
 
@@ -3204,6 +3231,21 @@ fn init_phys(d: Res<PlayWorld>, mut phys: ResMut<PhysState>) {
     };
 }
 
+fn finish_arrival(phys: &mut PhysState, player: &mut Player, t: Travel, feet: [f32; 3]) {
+    player.feet = feet;
+    player.placed = Some(feet);
+    phys.placed_at = Some(feet);
+    phys.travel_serial = phys.travel_serial.wrapping_add(1);
+    if let Some(c) = phys.player.as_mut() {
+        c.detach_tether();
+    }
+    phys.world.clear_mod_grabs();
+    player.heading = t.heading_deg.to_radians();
+    if let Some(p) = t.pitch_deg {
+        player.pitch = p.to_radians().clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);
+    }
+}
+
 /// Door travel: drop every cell, switch worldspace if the destination lies in another,
 /// load the destination's own cell now and put the player there by the arrival rule (the
 /// rest streams in over the next frames).
@@ -3305,18 +3347,7 @@ fn travel(
     if let Some(ref bridge3b) = p3b {
         bridge3b.confirm_travel_committed(to, feet, t.heading_deg);
     }
-    player.feet = feet;
-    player.placed = Some(feet);
-    phys.placed_at = Some(feet);
-    phys.travel_serial = phys.travel_serial.wrapping_add(1);
-    if let Some(c) = phys.player.as_mut() {
-        c.detach_tether();
-    }
-    phys.world.clear_mod_grabs();
-    player.heading = t.heading_deg.to_radians();
-    if let Some(p) = t.pitch_deg {
-        player.pitch = p.to_radians().clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);
-    }
+    finish_arrival(&mut phys, &mut player, t, feet);
     info!(
         "travel to {}: feet ({:.0}, {:.0}, {:.2}), floor {}, terrain {}",
         to.interior.map_or_else(|| format!("worldspace {:08X} ({})", to.world, world_name(&d, to.world)), |c| format!("interior {c:08X}")),

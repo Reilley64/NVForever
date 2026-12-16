@@ -2,7 +2,8 @@
 //! under a full-screen picture until the destination is loaded
 //! (docs/design/loading-screen.md; records: docs/spec-notes/loading-screens.md).
 //!
-//! - Whoever moves the player sends a [`TravelRequest`]. The screen comes up first
+//! - A script's MoveTo within a ready cell can land directly on existing collision.
+//!   For other [`TravelRequest`]s the screen comes up first
 //!   ([`PlayState::Loading`]); [`SHOW_FRAMES`] frames later, once it has been drawn, the
 //!   request goes on as the [`Travel`] that physics and the renderer apply, so their
 //!   work happens behind the picture and not in front of a frozen view of the old place.
@@ -171,6 +172,9 @@ pub struct Loading {
     /// The next screen is the plain one (set for one [`spawn_screen`]).
     plain_once: bool,
     waiting_click: bool,
+    // Only this MoveTo may reuse the live cell. A later request in the same
+    // frame (even to the same marker) must keep its own travel semantics.
+    pub(crate) scripted_move: Option<bevy::ecs::message::MessageId<TravelRequest>>,
     trip: Option<Trip>,
     /// The start of the run, held until the world can be played ([`StartCover`]).
     start: Option<StartHold>,
@@ -593,6 +597,9 @@ fn begin_start(
 fn begin(
     mut commands: Commands,
     mut requests: MessageReader<TravelRequest>,
+    phys: Option<ResMut<PhysState>>,
+    player: Option<ResMut<crate::player::Player>>,
+    seat: Option<Res<crate::furniture::PlayerSeat>>,
     mut loading: ResMut<Loading>,
     location: Res<Location>,
     real: Res<Time<Real>>,
@@ -600,7 +607,8 @@ fn begin(
     mut next: ResMut<NextState<PlayState>>,
     mut art: Art,
 ) {
-    let Some(TravelRequest(travel)) = requests.read().last().copied() else { return };
+    let Some((&TravelRequest(travel), id)) = requests.read_with_id().last() else { return };
+    let scripted = loading.scripted_move.take() == Some(id);
     // Taken by this travel, whatever comes of it.
     let black = std::mem::take(&mut loading.black_next);
     if let Some(trip) = loading.trip.as_mut() {
@@ -619,6 +627,14 @@ fn begin(
         // for the destination too.
         loading.trip = Some(Trip { travel, sent: false, frames: SHOW_FRAMES, started, ready: None, black: false, told: 0.0 });
         return;
+    }
+    if scripted && !black && !loading.generic_next && !seat.is_some_and(|s| s.hold.is_some() || s.on.is_some()) {
+        if let (Some(mut phys), Some(mut player)) = (phys, player) {
+            if phys.try_local_move(*location, travel, &mut player) {
+                info!("script: local MoveTo without loading: feet {:?}, heading {:.1}", player.feet, travel.heading_deg);
+                return;
+            }
+        }
     }
     if black {
         // A seamless door's travel: the black alone, full at once as a screen would be (the
@@ -1396,6 +1412,94 @@ mod tests {
         let mut loading = Loading::default();
         loading.release_picture_hold(true, after(9.0));
         assert!(!loading.world_held(), "nothing to let go");
+    }
+
+    // Reproduce the two Old World Blues MoveTo triggers: a same-square move at
+    // the drive-in and a same-interior move to the Think Tank's greeting marker.
+    fn local_move(interior: bool) -> (App, Travel) {
+        use crate::phys::{cells::{wanted, PhysCell, Space}, LoadedCell};
+        let mut app = app();
+        let mut phys = PhysState::default();
+        let location = Location { world: 0xDA726, interior: interior.then_some(0x030030B5) };
+        phys.worldspace = location.world;
+        let (from, feet) = if let Some(id) = location.interior {
+            phys.space = Space::Interior(id);
+            phys.cells.insert(PhysCell::Interior(id), LoadedCell::default());
+            ([-2533., -472., 1.], [-2554., -123., 4.])
+        } else {
+            for (x, y) in wanted((-9, -26)) {
+                phys.cells.insert(PhysCell::Exterior(x, y), LoadedCell::default());
+            }
+            ([-35192., -106318., 6868.], [-35695., -106256., 6868.])
+        };
+        let t = Travel { world: Some(location.world), interior: location.interior, feet, heading_deg: 176.7, pitch_deg: Some(0.) };
+        assert!(phys.world.add_static_box(1, [feet[0], feet[1], feet[2] - 14.], [50., 50., 10.]));
+        phys.place_player(from, 1., 1.);
+        phys.placed_at = Some(from);
+        app.insert_resource(phys).insert_resource(location).insert_resource(crate::player::Player {
+            feet: from, placed: Some(from), heading: 0., pitch: 0.5, eye_height: 110., body_eye: None, body_view: None,
+        });
+        app.init_resource::<crate::furniture::PlayerSeat>();
+        app.update();
+        (app, t)
+    }
+
+    fn script_move(app: &mut App, t: Travel) {
+        let request = app.world_mut().write_message(TravelRequest(t)).unwrap();
+        app.world_mut().resource_mut::<Loading>().scripted_move = Some(request);
+    }
+
+    #[test]
+    fn local_script_moves_place_the_player_without_a_screen_or_a_world_reload() {
+        for interior in [false, true] {
+            let (mut app, t) = local_move(interior);
+            script_move(&mut app, t);
+            app.update();
+            let loading = app.world().resource::<Loading>();
+            assert!(!loading.active() && loading.shown == 0, "local MoveTo showed a loading screen");
+            assert!(!app.world().resource::<Time<Virtual>>().is_paused());
+            let p = app.world().resource::<crate::player::Player>();
+            let phys = app.world().resource::<PhysState>();
+            assert_eq!(p.feet[..2], t.feet[..2]);
+            assert!((p.feet[2] - (t.feet[2] - 4.)).abs() < 1.);
+            assert_eq!(p.feet, phys.player.as_ref().unwrap().feet);
+            assert_eq!(p.feet, phys.prev_feet);
+            assert_eq!(p.placed, Some(p.feet));
+            assert_eq!(phys.placed_at, p.placed);
+            assert_eq!((p.heading, p.pitch), (t.heading_deg.to_radians(), 0.));
+            assert!(phys.ready_around(p.feet));
+            for _ in 0..4 {
+                app.update();
+                assert_eq!(sent(&mut app), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn local_script_move_falls_back_for_other_travel_or_unready_destinations() {
+        for case in ["door", "superseded", "explicit", "other interior", "other world", "other square", "no floor", "missing neighbour", "seated"] {
+            let (mut app, mut t) = local_move(case == "other interior");
+            let before = app.world().resource::<crate::player::Player>().feet;
+            match case {
+                "explicit" => app.world_mut().resource_mut::<Loading>().generic_next = true,
+                "other interior" => t.interior = Some(99),
+                "other world" => t.world = Some(99),
+                "other square" => t.feet[0] += 4096.,
+                "no floor" => t.feet[0] += 200.,
+                "missing neighbour" => { app.world_mut().resource_mut::<PhysState>().cells.remove(&crate::phys::cells::PhysCell::Exterior(-8, -26)); },
+                "seated" => app.world_mut().resource_mut::<crate::furniture::PlayerSeat>().hold = Some(before),
+                _ => {}
+            }
+            if case != "door" {
+                script_move(&mut app, t);
+            }
+            if matches!(case, "door" | "superseded") {
+                app.world_mut().write_message(TravelRequest(t));
+            }
+            app.update();
+            assert!(app.world().resource::<Loading>().active(), "{case}");
+            assert_eq!(app.world().resource::<crate::player::Player>().feet, before);
+        }
     }
 
     #[test]
