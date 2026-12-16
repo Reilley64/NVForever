@@ -582,7 +582,7 @@ pub fn stream(
         let slice = pace.queued_time(StreamQueue::Cells, SPAWN_BUDGET, streamer.ahead.spawn_pending, urgent);
         // The deadline only sees command creation. Applying those commands
         // and extracting new meshes cost the following schedules too.
-        if stagger { slice.min(std::time::Duration::from_micros(750)) } else { slice }
+        if stagger { slice.min(std::time::Duration::from_micros(500)) } else { slice }
     } else {
         LOADING_SCREEN_FRAME
     };
@@ -747,7 +747,7 @@ fn stream_cells(
         if !stagger {
             return false;
         }
-        if starts >= 3 || (!uploaded && fresh) {
+        if starts >= 2 || (!uploaded && fresh) {
             return true;
         }
         starts += 1;
@@ -755,9 +755,16 @@ fn stream_cells(
         false
     };
 
-    // Cells under way first, nearest first.
+    // Residents join when their cell finishes. Within a single ring,
+    // prefer already listed actor cells to scenery while pacing the row.
+    let priority = |c: &(i32, i32), actors: &Option<ActorDraw<'_, '_>>| {
+        let resident = stagger && actors.as_ref().is_some_and(|a| a.3.has_actors(world.world, *c));
+        (steps(c), !resident, (c.0 - centre.0).abs() + (c.1 - centre.1).abs())
+    };
+
+    // Cells under way first, nearest ring first.
     let mut order: Vec<(i32, i32)> = streamer.spawning.keys().copied().collect();
-    order.sort_by_key(|c| steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs());
+    order.sort_by_key(|c| priority(c, actors));
     for c in order {
         if sliced && std::time::Instant::now() >= deadline {
             break;
@@ -789,7 +796,7 @@ fn stream_cells(
         want.iter().filter(|c| !streamer.loaded.contains_key(c) && !streamer.spawning.contains_key(c)).copied().collect();
     // Include cells the deadline prevents us from even asking about this frame.
     streamer.ahead.spawn_pending = !missing.is_empty() || !streamer.spawning.is_empty();
-    missing.sort_by_key(|c| steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs());
+    missing.sort_by_key(|c| priority(c, actors));
     for (started, c) in missing.into_iter().enumerate() {
         // Behind a loading screen: as many cells as fit in the frame's loading slice.
         if !budgeted && started >= streamer.per_frame && !(behind_screen && std::time::Instant::now() < deadline) {
