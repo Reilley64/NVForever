@@ -210,7 +210,7 @@ pub struct PhysState {
     /// with the first of them and removed with the last (#2795).
     held: HashMap<u32, u16>,
     /// Collision objects per model path, shared with the loader thread.
-    models: Arc<ModelCache>,
+    pub(crate) models: Arc<ModelCache>,
     /// Cells being prepared on the loader thread.
     loader: loader::Loader,
     /// The arrival a staged place's cells stream around ([`PhysState::stream_ahead`],
