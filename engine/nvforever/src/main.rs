@@ -173,6 +173,8 @@ mod nv_low_latency;
 mod frame_pace;
 mod menu_pace;
 mod frame_telemetry;
+#[cfg(all(target_os = "linux", feature = "tracy"))]
+mod session_profile;
 mod blit_warm;
 mod benchmark;
 mod handoff;
@@ -3230,6 +3232,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             // The span profile (NVF_PLAY_TEST_PROFILE; nothing without it; profile.rs).
             app.add_plugins(profile::ProfilePlugin);
             app.add_plugins(frame_telemetry::FrameTelemetryPlugin(args.data().to_path_buf()));
+            #[cfg(all(target_os = "linux", feature = "tracy"))]
+            session_profile::install(&mut app);
             app.insert_resource(death_cam::DeathCam::with_imod(death_imod)).add_plugins(death_cam::DeathCamPlugin);
             // The player knocked down (player_knockdown.rs).
             app.add_plugins(player_knockdown::PlayerKnockdownPlugin);
