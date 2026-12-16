@@ -18,4 +18,14 @@ if [ "${NVF_MESA_ANTI_LAG-}" = 1 ] &&
     export ENABLE_LAYER_MESA_ANTI_LAG=1
 fi
 
+# Optional local profiling build. Pin it to the release it was built beside:
+# replacing the release automatically falls back to the ordinary executable.
+if [ "${NVF_SESSION_PROFILE-}" = 1 ] &&
+   [ "$here/nvforever" -ef "$here/profiling/release" ] &&
+   [ -x "$here/profiling/nvforever" ] &&
+   [ -x "$here/profiling/tracy-capture" ] &&
+   [ -r "$here/profiling/session_profile.py" ] &&
+   [ -x /usr/bin/python3 ]; then
+    exec "$here/profiling/nvforever" --esm-schema "$here/schemas/fnv" --nif-schema "$here/schemas/nif" "$@"
+fi
 exec "$here/nvforever" --esm-schema "$here/schemas/fnv" --nif-schema "$here/schemas/nif" "$@"
