@@ -1304,6 +1304,8 @@ pub struct ReadAhead {
     spawn_pending: bool,
     /// Earliest start of another speculative listing after a cell crossing.
     next_far: Option<std::time::Instant>,
+    /// Next model to request from each speculative listing, in arrival order.
+    prefetch: Vec<((i32, i32), usize)>,
     /// When each cell wanted for drawing was first found not ready (seconds).
     waiting: HashMap<(i32, i32), f64>,
     /// The start's cells read ahead on the read pool ([`start_pool_prep`]).
@@ -1405,6 +1407,28 @@ impl StartPrep {
 }
 
 impl ReadAhead {
+    /// Large listings can otherwise finish dozens of textures at once.
+    /// Pace only speculative requests, never the renderer's upload of an
+    /// asset already needed. A cell entering the near square skips the cap.
+    fn prefetch_models(&mut self, centre: (i32, i32), near: i32, mut request: impl FnMut(&[ReadyKey], ReadPriority)) {
+        let mut left = 2;
+        self.prefetch.retain_mut(|(grid, cursor)| {
+            let Some(cell) = self.listed.get(grid) else { return false };
+            let priority = cell_priority(*grid, centre, near);
+            let mut end = cell.models.len();
+            if self.next_far.is_some() && priority.class == ReadClass::Far {
+                let count = left.min(end - *cursor);
+                end = *cursor + count;
+                left -= count;
+            }
+            if end > *cursor {
+                request(&cell.models[*cursor..end], priority);
+                *cursor = end;
+            }
+            end < cell.models.len()
+        });
+    }
+
     fn admit_listing(&mut self, class: ReadClass, now: std::time::Instant) -> bool {
         if class == ReadClass::Far {
             if let Some(next) = &mut self.next_far {
@@ -1674,11 +1698,17 @@ fn read_ahead_cells_with(
     done.sort_by_key(|(c, _)| steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs());
     for (c, mut a) in done {
         // Past the deadline its models are asked for when the cell is (`cell_ready`).
-        if !late() {
-            a.ready = models.models_ready_keyed_at(&a.models, cell_priority(c, centre, near));
+        let priority = cell_priority(c, centre, near);
+        if ahead.next_far.is_some() && priority.class == ReadClass::Far {
+            ahead.prefetch.push((c, 0));
+        } else if !late() {
+            a.ready = models.models_ready_keyed_at(&a.models, priority);
         }
         ahead.listed.insert(c, a);
     }
+    ahead.prefetch_models(centre, near, |keys, priority| {
+        models.models_ready_keyed_at(keys, priority);
+    });
 }
 
 /// The cache keys of a cell's models ([`cell_plan`]), in their order, made on the read pool
@@ -3994,6 +4024,26 @@ pub(crate) mod tests {
         assert_eq!(approaching_edge(-4095.0, -30.0), Some((-1, 0)));
         assert_eq!(approaching_edge(4095.0, 1200.0), Some((1, 0)));
         assert_eq!(approaching_edge(-1500.0, 2.0), Some((0, -1)));
+    }
+
+    #[test]
+    fn far_model_batches_share_a_limit_and_promote_the_whole_remaining_cell() {
+        let mut ahead = ReadAhead { next_far: Some(std::time::Instant::now()), ..default() };
+        for grid in [(-3, 0), (3, 0)] {
+            let models = (0..5).map(|i| ReadyKey::new(&format!("model{i}.nif"), vec![])).collect();
+            ahead.listed.insert(grid, CellAhead { models, terrain: None, ready: false, warm: None });
+            ahead.prefetch.push((grid, 0));
+        }
+        let mut seen = Vec::new();
+        ahead.prefetch_models((0, 0), 2, |slice, p| seen.push((slice.len(), p.class)));
+        assert_eq!(seen, [(2, ReadClass::Far)]);
+        seen.clear();
+        ahead.prefetch_models((1, 0), 2, |slice, p| seen.push((slice.len(), p.class)));
+        assert_eq!(seen, [(2, ReadClass::Far), (5, ReadClass::Near)]);
+        assert_eq!(ahead.prefetch, [((-3, 0), 4)]);
+        ahead.listed.clear();
+        ahead.prefetch_models((1, 0), 2, |_, _| panic!("evicted listing"));
+        assert!(ahead.prefetch.is_empty());
     }
 
     #[test]
