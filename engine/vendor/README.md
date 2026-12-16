@@ -976,7 +976,8 @@ docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
   `src/render/shadow_sampling.wesl` (`nvf_load_directional_depth`,
   `nvf_sample_directional_pcss`) and `src/render/shadows.wesl` (`sample_directional_cascade`):
   when `soft_shadow_size > 0` on cascades 0 and 1, runs a world-unit orthographic blocker
-  search (1 centre tap + 8 rotated Vogel taps via point-sampled `textureLoad`, with uphill
+  search (1 centre tap + 8 rotated Vogel taps via point-sampled `textureLoad`, staying
+  in texel coordinates on the power-of-two maps and accumulating without branches, with uphill
   receiver-plane depth adjustment `dz_dtexel`; where no tap finds a blocker, the camera's
   plain filter `sample_shadow_map` at the fragment, so thin casters keep their shadow)
   followed by a 16-tap

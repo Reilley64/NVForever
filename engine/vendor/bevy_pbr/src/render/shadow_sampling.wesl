@@ -328,12 +328,13 @@ fn sample_shadow_map_pcss(
 // Point-sampled directional shadow depth lookup for blocker search (no bilinear silhouette
 // bleed across depth discontinuities).
 fn nvf_load_directional_depth(
-    uv: vec2<f32>,
+    texel: vec2<f32>,
     map_size: vec2<f32>,
     array_index: i32,
 ) -> f32 {
     let max_coord = vec2<i32>(map_size) - vec2<i32>(1);
-    let coord = clamp(vec2<i32>(floor(uv * map_size)), vec2<i32>(0), max_coord);
+    // Truncation is floor for positive values; negative coordinates clamp to zero.
+    let coord = clamp(vec2<i32>(texel), vec2<i32>(0), max_coord);
     @if(NO_ARRAY_TEXTURES_SUPPORT)
     return textureLoad(view_bindings::directional_shadow_textures, coord, 0);
     @else
@@ -374,21 +375,20 @@ fn nvf_sample_directional_pcss(
     let frame_seed = select(1u, view_bindings::globals.frame_count, temporal);
     let base_angle = interleaved_gradient_noise(frag_coord_xy, frame_seed) * 6.2831853;
 
-    var blocker_dz_sum = 0.0;
-    var blocker_count = 0.0;
-    for (var i = 0u; i <= 8u; i += 1u) {
-        var off_texels = vec2<f32>(0.0);
-        if (i > 0u) {
-            let r = sqrt((f32(i) - 0.5) / 8.0);
-            let theta = f32(i) * NVF_GOLDEN_ANGLE + base_angle;
-            off_texels = vec2<f32>(cos(theta), sin(theta)) * (r * search_texels);
-        }
-        let sampled_z = nvf_load_directional_depth(light_local + off_texels * inv_map, shadow_map_size, array_index);
+    // The maps are power-of-two sized. Stay in texels for the point loads instead
+    // of normalizing each offset and scaling it back. The centre has no slope bias.
+    let center = light_local * shadow_map_size;
+    let center_z = nvf_load_directional_depth(center, shadow_map_size, array_index);
+    var blocker_dz_sum = max(center_z - depth, 0.0);
+    var blocker_count = select(0.0, 1.0, center_z > depth);
+    for (var i = 1u; i <= 8u; i += 1u) {
+        let r = sqrt((f32(i) - 0.5) / 8.0);
+        let theta = f32(i) * NVF_GOLDEN_ANGLE + base_angle;
+        let off_texels = vec2<f32>(cos(theta), sin(theta)) * (r * search_texels);
+        let sampled_z = nvf_load_directional_depth(center + off_texels, shadow_map_size, array_index);
         let tap_depth = clamp(depth + max(dot(dz_dtexel, off_texels), 0.0), 0.0, 1.0);
-        if (sampled_z > tap_depth) {
-            blocker_dz_sum += sampled_z - tap_depth;
-            blocker_count += 1.0;
-        }
+        blocker_dz_sum += max(sampled_z - tap_depth, 0.0);
+        blocker_count += select(0.0, 1.0, sampled_z > tap_depth);
     }
     // No blocker among the search taps: the camera's plain filter at the fragment, as Bevy's
     // own PCSS still filters there; a thin caster (a wire, a fence rail, grass) between the
