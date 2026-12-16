@@ -561,6 +561,13 @@ moment. What it reads (the sound's amplitude, or the `.lip`) is not known
 - A creature whose skeleton folder has a `talking.kf` plays `Talking` on blend layer 7
   while it says a line, and nothing between lines (the idle's values come back: the
   chest goes dark).
+- [observed: OldWorldBlues - Main.bsa and OWB Brain Bots Lip Sync Animation, Nexus
+  74239] The add-on's creature tree is under `meshes\nvdlc03`. Both ship a brainbot
+  `talking.kf`; only the replacement has an alpha track on `##MonitorB_Mouth:0`,
+  which the replacement meshes draw over a separate open mouth. [design] In namespaced
+  creature trees use loose or mod-archive clips, leaving stock DLC presentation alone.
+  If playback used another base's fixed-speaker recording, drive the one loaded talking
+  rig of that base, retaining the conversation owner if there is no unique match.
 - The sequence's time is the line's level now, 0 to 1 of the sequence: the largest of
   the sixteen mouth-shape weights of the line's `.lip` at the sound's time (§2.4)
   [engine choice: the `.lip` stands for the loudness]. Victor's lines all have one
