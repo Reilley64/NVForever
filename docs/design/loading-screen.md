@@ -12,8 +12,13 @@ behind the screen).
 ## 1. What happens
 
 1. A door (activation) or a script moving the player sends `TravelRequest` instead of
-   `Travel`.
-2. The same frame the loading screen is spawned, `PlayState` goes to `Loading` and Bevy's
+   `Travel`. A scripted `MoveTo` within the current interior or exterior grid square
+   can finish here: if the surrounding collision is ready and the arrival probe finds
+   a floor, use the normal landing and view angles without resetting either world.
+   This covers the satellite and first Dr. Klein greeting in Old World Blues. A door,
+   an explicit `EnableLoadingMenu`, a player held by furniture or an existing loading
+   screen still uses the normal path. Only the last request of the frame applies.
+2. For a regular trip the loading screen is spawned in the same frame, `PlayState` goes to `Loading` and Bevy's
    virtual clock is paused.
 3. Two frames later (`SHOW_FRAMES`), when the screen has been drawn, the request goes on
    as `Travel`. Physics rebuilds its cells and places the player; the renderer drops its
