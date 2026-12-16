@@ -171,10 +171,14 @@ impl StreamPace {
         Self { mode, adaptive: Adaptive::default(), spent_secs: 0.0, scale: 1.0, share: FRAME_SHARE, allowance: None, held_back: AtomicBool::new(false), capped: 0, own: [0.0; WINDOW], raw: [0.0; WINDOW], next: 0, filled: 0, spent: AtomicU64::new(0), frames: 0, scaled: 0, scale_sum: 0.0, least: 1.0 }
     }
 
+    pub(crate) fn adaptive(&self) -> bool {
+        self.mode == Mode::Adaptive
+    }
+
     /// Spread the first burst of discretionary work. A queue that has
     /// waited out its normal age boost must still get the full budget.
     pub(crate) fn stagger(&self, queue: Queue, urgent: bool) -> bool {
-        self.mode == Mode::Adaptive && self.allowance.is_some() && !urgent && self.adaptive.ages[queue as usize] < AGE_SECS
+        self.adaptive() && self.allowance.is_some() && !urgent && self.adaptive.ages[queue as usize] < AGE_SECS
     }
 
     /// What is left of the frame's shared allowance (`None`: there is none).

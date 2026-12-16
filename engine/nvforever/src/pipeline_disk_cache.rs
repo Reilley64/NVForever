@@ -60,6 +60,10 @@
 //! dropped; the file is cut at 512 MB. It is read on the I/O pool, so the start does not wait
 //! for it.
 //!
+//! With adaptive streaming on Linux, reserve gameplay for requested pipelines.
+//! Replay resumes under loading screens and in menus. Expensive cache snapshots
+//! wait for a break too, or a clean exit if the player never pauses.
+//!
 //! **Making shader modules** (naga) no longer holds the shader cache's lock; composing them,
 //! the larger cost, still does (above: on several threads at once it is slower) (vendored
 //! bevy_shader `ModuleStep`, bevy_render `nvf_modules`): a Novac start's 245 modules took
@@ -252,6 +256,7 @@ struct DiskCache {
     /// The list's counts when the last loading screen came down (`None`: none yet, or one up).
     at_screen_end: Option<bevy::render::render_resource::ManifestStats>,
     screen_up: bool,
+    defer: bool,
     saved_asked: u32,
     last_save: Option<Instant>,
     last_composed_save: Option<Instant>,
@@ -440,6 +445,7 @@ impl Plugin for PipelineDiskCachePlugin {
             list,
             at_screen_end: None,
             screen_up: false,
+            defer: false,
             saved_asked: 0,
             last_save: None,
             last_composed_save: None,
@@ -449,7 +455,7 @@ impl Plugin for PipelineDiskCachePlugin {
             warming: Some(dir.join(WARMING_FILE)),
             screen_done: false,
         })
-        .add_systems(Last, (note_screen_end, save_when_quiet, end_warming).chain());
+        .add_systems(Last, (note_screen_end, save_when_quiet, end_warming).chain().after(bevy::window::ExitSystems));
     }
 }
 
@@ -471,12 +477,25 @@ fn end_warming(mut exit: MessageReader<AppExit>, mut disk: ResMut<DiskCache>) {
     }
 }
 
+fn defer_background(adaptive: bool, state: Option<nvf_play::PlayState>, loading: bool, paused: bool) -> bool {
+    adaptive && !loading && !paused && matches!(state, Some(nvf_play::PlayState::Playing | nvf_play::PlayState::Dialogue))
+}
+
 /// When a start's or a travel's loading screen comes down: how much of the list was ready.
-fn note_screen_end(loading: Option<Res<nvf_play::loading::Loading>>, mut disk: ResMut<DiskCache>) {
+fn note_screen_end(
+    loading: Option<Res<nvf_play::loading::Loading>>,
+    pace: Option<Res<crate::stream_pace::StreamPace>>,
+    state: Option<Res<State<nvf_play::PlayState>>>,
+    paused: Option<Res<nvf_play::pause::Paused>>,
+    mut disk: ResMut<DiskCache>,
+) {
     let up = loading.is_some_and(|l| l.starting() || l.travelling());
     let was_up = std::mem::replace(&mut disk.screen_up, up);
     disk.screen_done |= was_up && !up;
+    disk.defer = cfg!(target_os = "linux")
+        && defer_background(pace.is_some_and(|p| p.adaptive()), state.map(|s| *s.get()), up, paused.is_some_and(|p| p.0));
     let Some((list, _)) = &disk.list else { return };
+    list.pause_replay(disk.defer);
     if up || !was_up {
         return;
     }
@@ -682,7 +701,8 @@ fn composed_save_due(changed: bool, pending_new: u32, since_composed: Option<f64
     changed && (since_composed.is_none_or(|s| s >= COMPOSED_MIN_GAP_SECS) || pending_new >= COMPOSED_NEW_BATCH)
 }
 
-fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>) {
+fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>, mut exit: MessageReader<AppExit>) {
+    let closing = exit.read().any(|e| *e == AppExit::Success);
     let Some(gate) = gate else { return };
     let now = Instant::now();
     if gate.busy() > 0 {
@@ -690,6 +710,10 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
         return;
     }
     let quiet_since = *disk.quiet_since.get_or_insert(now);
+    // Keep measuring quiet time while playing, so a pause can save at once.
+    if disk.defer && !closing {
+        return;
+    }
     let since_save = disk.last_save.map(|t| now.duration_since(t).as_secs_f64());
     let asked = gate.asked().saturating_add(OUTSIDE.load(Relaxed));
     if disk.writing.load(Relaxed) || !due(asked, disk.saved_asked, Some(now.duration_since(quiet_since).as_secs_f64()), since_save) {
@@ -718,7 +742,7 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
     writing.store(true, Relaxed);
     // Run disk serialization & ~96 MiB writes on a dedicated background thread rather than
     // `IoTaskPool` so asset/texture/sound streaming never queues behind cache flushes [design].
-    let spawned = std::thread::Builder::new().name("nvf-pipeline-cache-save".into()).spawn(move || {
+    let save = move || {
         // Cleared however the task ends, a panic included: else no save would run again.
         let _writing = ClearOnDrop(writing);
         // `get_data` is a driver call: not while the device is being switched (the gate
@@ -752,8 +776,12 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
         if let Some((list, file)) = list {
             save_list(&list, &file, at_screen_end);
         }
-    });
-    if let Err(e) = spawned {
+    };
+    if disk.defer && closing {
+        // Linux exits without running destructors. Finish this pending save
+        // before leaving Last instead of abandoning a freshly started thread.
+        save();
+    } else if let Err(e) = std::thread::Builder::new().name("nvf-pipeline-cache-save".into()).spawn(save) {
         disk.writing.store(false, Relaxed);
         warn!("pipeline cache: could not start save thread: {e}");
     }
@@ -1054,6 +1082,18 @@ mod tests {
         assert_eq!(next.load(&std::fs::read(&file).unwrap()), 0, "nothing asked: an empty list");
         assert!(next.loaded());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn adaptive_play_reserves_the_compile_pool_for_live_requests() {
+        use nvf_play::PlayState::*;
+        assert!(defer_background(true, Some(Playing), false, false));
+        assert!(defer_background(true, Some(Dialogue), false, false));
+        assert!(!defer_background(false, Some(Playing), false, false));
+        assert!(!defer_background(true, Some(Playing), true, false));
+        assert!(!defer_background(true, Some(Playing), false, true));
+        assert!(!defer_background(true, Some(Menu), false, false));
+        assert!(!defer_background(true, None, false, false));
     }
 
     #[test]
