@@ -654,7 +654,9 @@ libraries' sources and headers.
 - **The inputs** are the port's: the colour (the display-sized main texture, the render
   rectangle top-left), Bevy's motion vectors, both masks, the jitter, the motion scale, the
   frame time, the reset, reversed infinite depth. The depth goes as an `R32Float` colour
-  copy of the common corrected depth (`upscaler/prep.rs` `depth_as_color`, `fsr_depth.wgsl`): the API has no depth formats, and OptiScaler
+  image corrected directly from the prepass (`upscaler/prep.rs` `depth_as_color`,
+  `fsr_depth.wgsl`). Only frame interpolation needs a second corrected depth image
+  on this path. The API has no depth formats, and OptiScaler
   makes its view under the format the API names, which a depth image does not allow
   [observed: OptiScaler's source, `FfxApi_Vk.cpp` `CreateIVandNVRes`].
 - **Vulkan functions the library asks for.** It is given `vkGetDeviceProcAddr` and looks

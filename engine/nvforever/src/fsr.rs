@@ -773,7 +773,11 @@ pub(crate) fn fsr_pass(
     // Sub-spans (`nvf_fsr_3_1/...`, logged with `--log-frame-times`): NVForever's own passes
     // around AMD's, to tell their cost apart.
     let inputs_span = diagnostics.time_span(encoder, "inputs");
-    common.corrected_depth(device, encoder, prepared, &depth.texture.texture);
+    // The API takes R32Float. Only the port, MetalFX and frame interpolation
+    // also need the corrected Depth32Float image.
+    if !fsr.through_api() || frame_generation.as_deref().is_some_and(|r| r.on()) {
+        common.corrected_depth(device, encoder, prepared, &depth.texture.texture);
+    }
     // FSR's reactive and composition masks (and the opaque copy they read) feed FSR only:
     // MetalFX is given no masks, so they are not made for it.
     if !fsr.through_metalfx() {
@@ -829,7 +833,7 @@ pub(crate) fn fsr_pass(
             dispatched
         }
         Upscaler::Api { context, depth: api_depth, failures, outputs } => {
-            common.depth_as_color(device, encoder, prepared, api_depth);
+            common.depth_as_color(device, encoder, prepared, &depth.texture.texture, api_depth);
             if Upscaler::first_output(outputs, &destination) {
                 encoder.clear_texture(&destination, &wgpu::ImageSubresourceRange::default());
             }
@@ -940,7 +944,7 @@ impl AuxiliaryPipelines {
         }
     }
 
-    /// FSR's two masks (its depth is the common corrected depth, drawn just before). On a
+    /// FSR's two masks. On a
     /// history reset last frame's presence and output luminance are cleared: the masks then
     /// hold this frame's presence alone.
     #[allow(clippy::too_many_arguments)]
