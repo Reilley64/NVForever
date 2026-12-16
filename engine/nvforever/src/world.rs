@@ -582,7 +582,7 @@ pub fn stream(
         let slice = pace.queued_time(StreamQueue::Cells, SPAWN_BUDGET, streamer.ahead.spawn_pending, urgent);
         // The deadline only sees command creation. Applying those commands
         // and extracting new meshes cost the following schedules too.
-        if stagger { slice.min(std::time::Duration::from_millis(1)) } else { slice }
+        if stagger { slice.min(std::time::Duration::from_micros(750)) } else { slice }
     } else {
         LOADING_SCREEN_FRAME
     };
@@ -591,7 +591,10 @@ pub fn stream(
     stream_cells(&mut commands, &world, &mut streamer, root, (centre, radius), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
     if stagger && !streamer.ahead.spawn_pending && std::time::Instant::now() < deadline {
         if let Some((dx, dy)) = approaching_edge(g.x, g.y) {
-            if terrain.folds() {
+            if actor_world.is_some() {
+                ahead.prepare_edge(&world, centre, radius, (dx, dy));
+            }
+            if std::time::Instant::now() < deadline && terrain.folds() {
                 // Only the entering row of the ring already read. Do not
                 // start a cell, grass, scripts, residents or physics early.
                 for i in -radius..=radius {
@@ -733,11 +736,23 @@ fn stream_cells(
         deadline
     };
 
-    // Charge at most one new terrain upload or grass start across all cells.
-    // Already uploaded quadrants still obey the CPU deadline.
-    let mut stepped = false;
+    // Uploads aside, a quadrant still creates entities and materials.
+    // Don't queue a whole cell's worth in a single render extraction.
+    let mut starts = 0;
+    let mut fresh = false;
     let mut stop = |uploaded: bool| {
-        (sliced && std::time::Instant::now() >= deadline) || (stagger && !uploaded && std::mem::replace(&mut stepped, true))
+        if sliced && std::time::Instant::now() >= deadline {
+            return true;
+        }
+        if !stagger {
+            return false;
+        }
+        if starts >= 3 || (!uploaded && fresh) {
+            return true;
+        }
+        starts += 1;
+        fresh |= !uploaded;
+        false
     };
 
     // Cells under way first, nearest first.
