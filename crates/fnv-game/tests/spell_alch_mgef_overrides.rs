@@ -303,6 +303,21 @@ fn live_mgef_flag_and_script_overrides_reach_magic_consumers() {
 }
 
 #[test]
+fn medicine_bonus_above_100_affects_healing_until_it_wears_off() {
+    let f = fixture();
+    let mut g = game(&f);
+    let player = FormId::PLAYER_REF;
+    q(&mut g, "SetIngestibleFlag TestPlainAid 4 1");
+    fnv_game::functions::set_actor_value_current(&mut g, player, 37, 100.0).unwrap();
+    let heal = |g: &mut Game| g.aid_preview(player, FormId(ALCH_PLAIN));
+    assert_eq!(heal(&mut g), vec![(16, 60.0)]);
+    g.extra.entry(player).or_default().av_temporary.insert(37, 20.0);
+    assert_eq!(heal(&mut g), vec![(16, 68.0)]);
+    g.extra.get_mut(&player).unwrap().av_temporary.remove(&37);
+    assert_eq!(heal(&mut g), vec![(16, 60.0)]);
+}
+
+#[test]
 fn live_alch_and_spel_overrides_reach_aid_area_and_service_consumers() {
     let f = fixture();
     let mut g = game(&f);

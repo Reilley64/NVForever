@@ -311,11 +311,11 @@ impl Game<'_> {
         };
         let standing = if m.sneaking { 0.0 } else { setting(self, "fStandingSpreadPenalty", 0.1) };
         let skill_code = field(self, "skill") as u16;
-        let skill = crate::functions::actor::actor_value(self, actor, skill_code).unwrap_or(0.0);
-        let strength = crate::functions::actor::actor_value(self, actor, 5).unwrap_or(0.0);
-        let str_req = (field(self, "strength_req") - strength.min(10.0)).max(0.0) * setting(self, "fWeapStrengthReqPenalty", 0.025);
-        let skill_req = (field(self, "skill_req") - skill.min(100.0)).max(0.0) * setting(self, "fWeapSkillReqPenalty", 0.01);
-        let mult = 1.0 - setting(self, "fWobbleToSkillConversion", 0.5) * skill.clamp(0.0, 100.0) / 100.0;
+        let skill = crate::functions::actor::actor_value_capped(self, actor, skill_code);
+        let strength = crate::functions::actor::actor_value_capped(self, actor, 5);
+        let str_req = (field(self, "strength_req") - strength).max(0.0) * setting(self, "fWeapStrengthReqPenalty", 0.025);
+        let skill_req = (field(self, "skill_req") - skill).max(0.0) * setting(self, "fWeapSkillReqPenalty", 0.01);
+        let mult = 1.0 - setting(self, "fWobbleToSkillConversion", 0.5) * skill.max(0.0) / 100.0;
         let wobble = (mult * (unaimed + moving + standing + str_req + skill_req)).max(setting(self, "fMinGunSpreadValue", 0.01));
         (wobble, weapon)
     }

@@ -360,6 +360,16 @@ fn renamed_skill_keeps_its_bonus_and_live_description_after_sorting() {
     assert_eq!(row.mark.as_deref(), Some("(+5)"));
     assert_eq!(row.description, "Aim 20 (+5), Damage 60% (+2.5%)\nCustom description.");
     assert!(snap.special[5].description.contains("Aim 20 (+5)"));
+
+    // The ordinary Stats page shows both the direct bonus and Agility above 10.
+    let g = &mut script.rt.as_mut().unwrap().game;
+    g.player.skill_points.insert(av::GUNS, 85.0);
+    g.extra.entry(P).or_default().av_temporary.insert(av::AGILITY, 6.0);
+    let snap = snapshot(&mut forms, &mut sim, Some(&mut script));
+    assert_eq!(snap.special[5].value.as_deref(), Some("11"));
+    assert_eq!(snap.skills[0].value.as_deref(), Some("115"));
+    assert_eq!(snap.skills[0].mark.as_deref(), Some("(+15)"));
+    assert_eq!(snap.skills[0].description, "Aim 115 (+15), Damage 107.5% (+7.5%)\nCustom description.");
 }
 
 #[test]

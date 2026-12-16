@@ -255,7 +255,7 @@ pub fn closed_line(c: Closed, casino: &str) -> String {
 /// Integer current Luck at the table, including temporary modifiers.
 pub fn player_luck(g: &mut Game) -> i32 {
     match crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::LUCK) {
-        Ok(v) if v.is_finite() => v.clamp(1.0, 10.0) as i32,
+        Ok(v) if v.is_finite() => v.max(1.0) as i32,
         _ => 5,
     }
 }

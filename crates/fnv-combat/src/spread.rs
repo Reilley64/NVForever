@@ -58,12 +58,12 @@ pub fn actor_spread(r: &Rules, t: &CombatTuning, w: &WeaponStats, s: &Stance) ->
     } / s.aiming_move_divisor.max(1.0);
     let standing = if s.sneaking { 0.0 } else { r.spread_standing };
     let arms = crippled_spread(r, t, w, s);
-    let str_req = (w.strength_req as f32 - s.strength_req_cut - s.strength.min(10.0)).max(0.0) * r.strength_req_penalty;
+    let str_req = (w.strength_req as f32 - s.strength_req_cut - s.strength).max(0.0) * r.strength_req_penalty;
     // The page reports the original applies the Strength setting to the skill shortfall
     // (a bug); we use the skill setting it names.
-    let skill_req = (w.skill_req as f32 - s.skill.min(100.0)).max(0.0) * r.skill_req_penalty;
+    let skill_req = (w.skill_req as f32 - s.skill).max(0.0) * r.skill_req_penalty;
     let jump = if s.airborne { t.jump_spread } else { 0.0 };
-    let skill_mult = 1.0 - r.wobble_to_skill * s.skill.clamp(0.0, 100.0) / 100.0;
+    let skill_mult = 1.0 - r.wobble_to_skill * s.skill.max(0.0) / 100.0;
     (skill_mult * (unaimed + moving + standing + arms + str_req + skill_req + jump)).max(r.min_gun_spread)
 }
 
@@ -74,8 +74,8 @@ pub fn actor_spread(r: &Rules, t: &CombatTuning, w: &WeaponStats, s: &Stance) ->
 /// original's VATS chances as they were, issue #1361]. The crippled limbs are [design].
 pub fn vats_actor_spread(r: &Rules, t: &CombatTuning, w: &WeaponStats, s: &Stance) -> f32 {
     let arms = crippled_spread(r, t, w, s);
-    let str_req = (w.strength_req as f32 - s.strength_req_cut - s.strength.min(10.0)).max(0.0) * r.strength_req_penalty;
-    let skill_mult = 1.0 - r.wobble_to_skill * s.skill.clamp(0.0, 100.0) / 100.0;
+    let str_req = (w.strength_req as f32 - s.strength_req_cut - s.strength).max(0.0) * r.strength_req_penalty;
+    let skill_mult = 1.0 - r.wobble_to_skill * s.skill.max(0.0) / 100.0;
     (skill_mult * (r.spread_unaimed + r.spread_standing + arms + str_req)).max(r.min_gun_spread)
 }
 

@@ -52,6 +52,9 @@ fn gun_damage_skill_and_dt() {
     let w = gun(20);
     let d = hit(&w, 1, &skilled(), &Target { dt: 5.0, ..Target::default() }, &[], HitPart::default(), 0.99);
     assert!(close(d.base, 20.0) && close(d.dealt, 15.0) && !d.critical, "{d:?}");
+    let boosted = Attacker { skill: 120.0, ..skilled() };
+    let d = hit(&w, 1, &boosted, &Target::default(), &[], HitPart::default(), 0.99);
+    assert!(close(d.dealt, 22.0));
     // Skill 0: half damage [documented skill bonus 0.5 + 0.5 × skill / 100].
     let d = hit(&w, 1, &Attacker { skill: 0.0, ..Attacker::default() }, &Target::default(), &[], HitPart::default(), 0.99);
     assert!(close(d.dealt, 10.0));
@@ -1878,7 +1881,7 @@ fn perk_entry_points_change_the_hit() {
 fn reload_time_follows_agility() {
     use fnv_combat::attack::reload_rate;
     assert!(close(reload_rate(5.0), 1.0) && close(reload_rate(1.0), 0.6) && close(reload_rate(10.0), 1.5));
-    assert!(close(reload_rate(0.0), 0.6) && close(reload_rate(14.0), 1.5), "Agility read within 1 to 10");
+    assert!(close(reload_rate(0.0), 0.6) && close(reload_rate(14.0), 1.9), "Agility has a floor but bonuses count past 10");
     let w = gun(10);
     let t = CombatTuning::default();
     let clips = ClipTiming { reload_len: Some(2.0), reload_hit: Some(0.5), reload_open_len: Some(0.6), ..ClipTiming::default() };

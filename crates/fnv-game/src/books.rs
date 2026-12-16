@@ -55,7 +55,7 @@ impl Game<'_> {
             return false;
         }
         let Some(skill) = self.book_skill(book) else { return false };
-        fa::permanent_value(self, FormId::PLAYER_REF, skill).is_ok_and(|v| v >= SKILL_MAX)
+        self.allocation_skill(skill) >= SKILL_MAX
     }
 
     /// `actor` reads the skill book `book` (already taken from its inventory, or never
@@ -68,7 +68,7 @@ impl Game<'_> {
         let (worth, by) = self.entry_point(actor, crate::perks::ADJUST_BOOK_SKILL_POINTS, base);
         let perks: Vec<FormId> = by.iter().map(|a| a.perk).collect();
         let before = fa::actor_value(self, actor, skill).unwrap_or(0.0);
-        let permanent = fa::permanent_value(self, actor, skill).unwrap_or(0.0);
+        let permanent = if actor == FormId::PLAYER_REF { self.allocation_skill(skill) } else { fa::permanent_value(self, actor, skill).unwrap_or(0.0) };
         let points = points_given(worth, permanent);
         if points != 0.0 {
             let _ = fa::add_modifier(self, actor, skill, points);

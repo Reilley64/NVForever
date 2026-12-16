@@ -199,7 +199,7 @@ pub fn value_change(m: &MagicEffectDef, e: &EffectItem, potency: f64, permanent:
 }
 
 /// The potency of an ingestible's beneficial effects for an actor with these Medicine
-/// and Survival skills (0–100): `base + mult × skill / 100` per flag [documented: GECK
+/// and Survival skills, including bonuses: `base + mult × skill / 100` per flag [documented: GECK
 /// wiki Ingestible Settings]; with both flags the two multiply [hypothesis].
 pub fn potency(flags: u8, medicine: f64, survival: f64, setting: impl Fn(&str) -> f64) -> f64 {
     let mut p = 1.0;

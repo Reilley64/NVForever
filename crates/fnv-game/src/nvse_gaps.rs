@@ -499,8 +499,8 @@ fn weapon_damage(g: &mut Game, actor: FormId, w: FormId, condition: Option<f32>,
     }
     let base_w = g.unclone(w);
     let skill_code = g.data.weapon_skills.get(&base_w).map(|&s| s as u16);
-    let skill = skill_code.and_then(|s| crate::functions::actor::actor_value(g, actor, s).ok()).unwrap_or(0.0);
-    let scaled = damage * (skill_base + skill_mult * skill.clamp(0.0, 100.0) / 100.0);
+    let skill = skill_code.map_or(0.0, |s| crate::functions::actor::actor_value_capped(g, actor, s));
+    let scaled = damage * (skill_base + skill_mult * skill.max(0.0) / 100.0);
     let raw_hit = match skill_code {
         Some(MELEE_WEAPONS) => scaled + crate::functions::actor::actor_value(g, actor, MELEE_DAMAGE).unwrap_or(0.0),
         Some(UNARMED) => damage + crate::functions::actor::actor_value(g, actor, UNARMED_DAMAGE).unwrap_or(0.0),

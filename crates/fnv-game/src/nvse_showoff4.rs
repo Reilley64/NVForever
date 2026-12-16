@@ -114,14 +114,14 @@ impl Game<'_> {
         };
 
         let skill_code = field(self, "skill") as u16;
-        let skill = crate::functions::actor::actor_value(self, actor, skill_code).unwrap_or(0.0);
-        let strength = crate::functions::actor::actor_value(self, actor, crate::actor_values::STRENGTH).unwrap_or(0.0);
+        let skill = crate::functions::actor::actor_value_capped(self, actor, skill_code);
+        let strength = crate::functions::actor::actor_value_capped(self, actor, crate::actor_values::STRENGTH);
         let (str_req_cut, _) = self.entry_point_with(actor, crate::perks::MODIFY_WEAPON_STRENGTH_REQ, &[Some(base)], 0.0);
-        let str_req = (field(self, "strength_req") - str_req_cut - strength.min(10.0)).max(0.0)
+        let str_req = (field(self, "strength_req") - str_req_cut - strength).max(0.0)
             * setting(self, "fWeapStrengthReqPenalty", 0.025);
-        let skill_req = (field(self, "skill_req") - skill.min(100.0)).max(0.0)
+        let skill_req = (field(self, "skill_req") - skill).max(0.0)
             * setting(self, "fWeapSkillReqPenalty", 0.01);
-        let skill_mult = 1.0 - setting(self, "fWobbleToSkillConversion", 0.5) * skill.clamp(0.0, 100.0) / 100.0;
+        let skill_mult = 1.0 - setting(self, "fWobbleToSkillConversion", 0.5) * skill.max(0.0) / 100.0;
         let raw = (skill_mult * (unaimed + moving + standing + arms + str_req + skill_req))
             .max(setting(self, "fMinGunSpreadValue", 0.01));
 

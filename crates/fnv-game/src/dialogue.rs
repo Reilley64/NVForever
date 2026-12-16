@@ -1848,8 +1848,8 @@ impl<'a> Game<'a> {
         } else {
             // Disposition Base is on the Traits tab, so the Traits source supplies it (#7059).
             let base_disp = self.traits_def(actor).map_or(0, |d| d.disposition_base) as f64;
-            let cha = crate::actor_values::capped(
-                crate::actor_values::CHARISMA,
+            let cha = crate::actor_values::effective(
+                FormId::PLAYER_REF, crate::actor_values::CHARISMA,
                 crate::functions::actor::actor_value(self, FormId::PLAYER_REF, crate::actor_values::CHARISMA).unwrap_or(5.0),
             );
             let char_offset = crate::combat::setting(self, "fDispTargetCharOffset", 5.0);

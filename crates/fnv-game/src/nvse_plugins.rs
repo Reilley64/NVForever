@@ -243,7 +243,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                 },
                 _ => return Some(Ok(zero)),
             };
-            XVal::Num(crate::functions::actor::actor_value_capped(g, a, code))
+            XVal::Num(crate::actor_values::capped(code, crate::functions::actor::actor_value(g, a, code).unwrap_or(0.0)))
         }
         "getquestfailed" => yes(form(args, 0).is_some_and(|q| g.quest_state(q).failed)),
         // RACE DATA flags bit by bit [observed: plugins1, CaucasianOld 0 0 0]: the bit's

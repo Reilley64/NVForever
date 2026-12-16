@@ -836,7 +836,7 @@ pub struct HitInputs {
     pub base: f32,
     /// The part's size against a torso's ([`part_size`], [`SIZE_HELD_WEAPON`]).
     pub size: f32,
-    /// The weapon's skill, 0–100: only a melee mark reads it here (a gun's acts
+    /// The effective skill: only a melee mark reads it here (a gun's acts
     /// through its cone).
     pub skill: f32,
     /// From the eye to the mark, units.
@@ -860,7 +860,7 @@ pub fn range_term(distance: f32, cone_deg: Option<f32>, size: f32, t: &HitTuning
 pub fn raw_chance(i: &HitInputs, t: &HitTuning) -> f32 {
     let close = match i.cone_deg {
         Some(_) => CLOSE_MULT,
-        None => MELEE_SKILL_BASE + MELEE_SKILL_SPAN * i.skill.clamp(0.0, 100.0) / 100.0,
+        None => MELEE_SKILL_BASE + MELEE_SKILL_SPAN * i.skill.max(0.0) / 100.0,
     };
     i.base.max(0.0) * close * range_term(i.distance, i.cone_deg, i.size, t) * t.hit_chance_mult
 }

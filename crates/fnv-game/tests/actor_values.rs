@@ -307,14 +307,14 @@ fn the_players_skills_come_from_the_formula_and_follow_the_attributes() {
     call(&mut g, MOD, PLAYER, &[code(av::LUCK), n(2.0)]);
     assert_eq!(get(&mut g, PLAYER, av::BARTER), 28.0);
     assert_eq!(get(&mut g, PLAYER, av::CRITICAL_CHANCE), 5.0);
-    // Within its range: Charisma 4 + 20 counts as 10.
+    // The scripted bonus counts in full, including the part above 10.
     call(&mut g, MOD, PLAYER, &[code(av::CHARISMA), n(20.0)]);
     assert_eq!(get(&mut g, PLAYER, av::CHARISMA), 24.0);
-    assert_eq!(get(&mut g, PLAYER, av::SPEECH), 2.0 + 20.0 + 3.0);
-    // SetActorValue sets the part beside the formula's: the formula's 25 stays
+    assert_eq!(get(&mut g, PLAYER, av::SPEECH), 2.0 + 48.0 + 3.0);
+    // SetActorValue sets the part beside the formula's: the formula's 53 stays
     // [observed: gaps6, Guns 17 reads 67 after SetActorValue Guns 50].
     call(&mut g, SET, PLAYER, &[code(av::SPEECH), n(50.0)]);
-    assert_eq!(get(&mut g, PLAYER, av::SPEECH), 75.0);
+    assert_eq!(get(&mut g, PLAYER, av::SPEECH), 103.0);
     assert_eq!(get(&mut g, PLAYER, av::SPEED_MULTIPLIER), 100.0);
 }
 
@@ -446,7 +446,7 @@ fn script_names_without_a_shipped_spelling_resolve() {
 }
 
 /// Companion Nerve: a teammate's damage and armour share, 5 % per point of the player's
-/// Charisma (Charisma 4 here: 20 %), read within 1 to 10; nothing for anyone else.
+/// Charisma (Charisma 4 here: 20 %), including bonuses; nothing for anyone else.
 #[test]
 fn companion_nerve_follows_the_players_charisma() {
     let f = fixture();
@@ -457,7 +457,7 @@ fn companion_nerve_follows_the_players_charisma() {
     g.extra.entry(guard).or_default().teammate = true;
     assert!((g.companion_nerve(guard) - 0.20).abs() < 1e-9);
     call(&mut g, MOD, PLAYER, &[code(av::CHARISMA), n(20.0)]);
-    assert!((g.companion_nerve(guard) - 0.50).abs() < 1e-9, "Charisma 24 counts as 10");
+    assert!((g.companion_nerve(guard) - 1.20).abs() < 1e-9, "Charisma bonuses count above 10");
     call(&mut g, MOD, PLAYER, &[code(av::CHARISMA), n(-30.0)]);
     assert!((g.companion_nerve(guard) - 0.05).abs() < 1e-9, "Charisma under 1 counts as 1");
 }

@@ -148,7 +148,7 @@ impl AttackKind {
 /// The attacker's values the formulas read.
 #[derive(Debug, Clone, Serialize)]
 pub struct Attacker {
-    /// The weapon's skill (0–100).
+    /// The effective skill, including bonuses above 100.
     pub skill: f32,
     pub strength: f32,
     pub luck: f32,
@@ -323,7 +323,7 @@ pub fn apply_effects(v: f32, effects: &[&AmmoEffect], kind: &str) -> f32 {
 
 /// The documented skill bonus: `fDamageSkillBase + fDamageSkillMult × skill / 100`.
 pub fn skill_bonus(r: &Rules, skill: f32) -> f32 {
-    r.damage_skill_base + r.damage_skill_mult * skill.clamp(0.0, 100.0) / 100.0
+    r.damage_skill_base + r.damage_skill_mult * skill.max(0.0) / 100.0
 }
 
 /// The weapon condition rule lives with the carried items' condition (`fnv_sim::inventory`),

@@ -338,11 +338,10 @@ fn current_value(g: &mut Game, actor: FormId, code: u16, include_codemods: bool)
     Ok(if include_codemods { g.fold_codemod_av_layers(actor, code, raw) } else { raw })
 }
 
-/// The current value within the range the game calculates with (S.P.E.C.I.A.L. 1–10,
-/// skills 0–100), 0 when it cannot be read [documented: GECK wiki
-/// GetThresholdedActorValue].
+/// Current value with gameplay bounds. The player's upper limits apply when
+/// allocating points, not when using the resulting skills and attributes.
 pub fn actor_value_capped(g: &mut Game, actor: FormId, code: u16) -> f64 {
-    crate::actor_values::capped(code, actor_value(g, actor, code).unwrap_or(0.0))
+    crate::actor_values::effective(actor, code, actor_value(g, actor, code).unwrap_or(0.0))
 }
 
 /// The value's parts: base, permanent modifier, damage (as GetActorValueInfo lists them).
@@ -1943,7 +1942,7 @@ fn disposition(g: &mut Game, actor: FormId, target: FormId) -> f64 {
     }
     // Disposition Base is on the Traits tab, so the Traits source supplies it (#7059).
     let base = g.traits_def(actor).map_or(0, |d| d.disposition_base) as f64;
-    let cha = crate::actor_values::capped(crate::actor_values::CHARISMA, actor_value(g, target, crate::actor_values::CHARISMA).unwrap_or(5.0));
+    let cha = crate::actor_values::effective(target, crate::actor_values::CHARISMA, actor_value(g, target, crate::actor_values::CHARISMA).unwrap_or(5.0));
     let mult = crate::combat::setting(g, "fDispTargetCharMult", 10.0);
     (base + mult * (cha - 5.0)).clamp(0.0, 100.0).round()
 }

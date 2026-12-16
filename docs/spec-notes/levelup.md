@@ -99,8 +99,13 @@ pieces with the character-creation menus (chargen.md).
   formula with the tag bonus [documented: GECK wiki ActorValue, the player's spent
   points sit on top of the derived base]. So a skill still follows its attribute and
   Luck after levelling, and SetActorValue still replaces the whole.
-- **The values shown** exclude temporary effects. A skill at its permanent cap
-  takes no more points.
+- **Fork allocation limits:** the character sheet and Intense Training stop at
+  10 per attribute. Intense Training is unavailable when all seven are full.
+  The level-up sheet and permanent skill books stop adding points at 100.
+  These checks exclude temporary bonuses and penalties to the skill, its governing
+  attribute and Luck. For example, at permanent Medicine 99 with a magazine and
+  an Intelligence boost you can still spend exactly one point. The description
+  and Pip-Boy show the total with bonuses (see actor-values.md).
 - **Perk levels**: every `iLevelsPerPerk` (2) levels: 2, 4, 6 … [hypothesis: counted
   from 0]. The perks page lists every perk (§8). One perk per perk level [observed:
   "CHOOSE 1 PERK" at level 4]. Done adds a rank (`crate::perks::gain_rank`), with its

@@ -128,7 +128,7 @@ impl MergeSettings {
 /// Fallout 3 repair tweak: `fRepairSkillBase + (fRepairSkillMax - fRepairSkillBase) x
 /// Repair / 100` on the 0-10 scale.
 pub fn skill_cap(s: &MergeSettings, skill: f32) -> f32 {
-    ((s.skill_base + (s.skill_max - s.skill_base) * skill.clamp(0.0, 100.0) / 100.0) / 10.0).clamp(0.0, 1.0)
+    ((s.skill_base + (s.skill_max - s.skill_base) * skill.max(0.0) / 100.0) / 10.0).clamp(0.0, 1.0)
 }
 
 /// The Repair skill a merge of these two conditions needs to gain anything under the
@@ -152,7 +152,7 @@ pub fn skill_needed(s: &MergeSettings, target: f32, source: f32) -> i32 {
 /// Repair 17: +9 % and +10 % for items near a third and a half [observed].
 pub fn merged_condition(s: &MergeSettings, target: f32, source: f32, skill: f32) -> f32 {
     let (t, so) = (target.clamp(0.0, 1.0) * 10.0, source.clamp(0.0, 1.0) * 10.0);
-    let skill = skill.clamp(0.0, 100.0);
+    let skill = skill.max(0.0);
     let gain = (t.max(so) + s.repair_min + (s.repair_max - s.repair_min) * skill / 100.0 + t.min(so) * s.scavenge_mult - t) * 10.0;
     let to = (target + gain.max(0.0) / 100.0).clamp(0.05, 1.0);
     if s.skill_cap {
@@ -444,6 +444,8 @@ mod tests {
         assert_eq!(gain(0.40, 0.40), 9.55);
         // The better item's condition is the base: a poor target gains the source's.
         assert!((merged_condition(&s, 0.2, 0.6, 100.0) - 0.81).abs() < 1e-5);
+        assert!((merged_condition(&s, 0.2, 0.6, 120.0) - 0.84).abs() < 1e-5);
+        assert_eq!(merged_condition(&s, 0.9, 0.9, 120.0), 1.0);
         // Capped at full, and at least 5 %.
         assert_eq!(merged_condition(&s, 0.9, 0.9, 100.0), 1.0);
         assert_eq!(merged_condition(&MergeSettings { repair_min: 0.0, repair_max: 0.0, scavenge_mult: 0.0, ..MergeSettings::default() }, 0.0, 0.0, 0.0), 0.05);

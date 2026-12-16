@@ -46,20 +46,17 @@ fn fixed(g: &Game, code: u16) -> bool {
     g.extra.get(&PLAYER).is_some_and(|e| e.actor_values.contains_key(&code))
 }
 
-// The game's permanent skill already includes the *current* attribute and Luck.
-// Replace just that contribution, retaining tags, spent points and script modifiers.
-fn skill(g: &Game, code: u16, preview: f64, attributes: Option<(Figure, Figure)>) -> Figure {
-    let mut permanent = preview;
-    let mut shown = preview;
-    if av::SKILLS.contains(&code) && !fixed(g, code) {
-        let other = preview - g.derived_skill(PLAYER, code);
-        if let Some((primary, luck)) = attributes {
-            permanent = other + g.skill_formula(code, primary.permanent, luck.permanent);
-            shown = other + g.skill_formula(code, primary.shown, luck.shown);
-        } else if let Some(primary) = av::governing_attribute(code) {
-            let input = |c| av::capped(c, actor::inspect_permanent_actor_value(g, PLAYER, c));
-            permanent = other + g.skill_formula(code, input(primary), input(av::LUCK));
-        }
+// Preview only the change in allocated points, keeping live bonuses exactly once.
+fn skill(g: &Game, code: u16, preview: Option<f64>, attributes: Option<(Figure, Figure)>) -> Figure {
+    let mut permanent = g.allocation_skill(code);
+    let mut shown = actor::inspect_permanent_actor_value(g, PLAYER, code);
+    if let Some(value) = preview {
+        shown += value - permanent;
+        permanent = value;
+    } else if let Some((primary, luck)) = attributes.filter(|_| !fixed(g, code)) {
+        let other = shown - g.derived_skill(PLAYER, code);
+        permanent = other + g.skill_formula(code, primary.permanent, luck.permanent);
+        shown = other + g.skill_formula(code, primary.shown, luck.shown);
     }
     let raw = shown + actor::temporary(g, PLAYER, code) - actor::damage(g, PLAYER, code);
     Figure { permanent, shown: g.fold_codemod_av_layers(PLAYER, code, raw) }
@@ -69,7 +66,7 @@ impl SpecialSheet {
     fn attribute(&self, g: &Game, code: u16) -> Figure {
         let permanent = f64::from(self.values[(code - av::STRENGTH) as usize]);
         let raw = permanent + actor::temporary(g, PLAYER, code) - actor::damage(g, PLAYER, code);
-        Figure { permanent, shown: g.fold_codemod_av_layers(PLAYER, code, raw) }.map(|v| av::capped(code, v))
+        Figure { permanent, shown: g.fold_codemod_av_layers(PLAYER, code, raw) }.map(|v| av::effective(PLAYER, code, v))
     }
 
     /// The selected attribute and the values it changes on this sheet, including
@@ -100,7 +97,7 @@ impl SpecialSheet {
             } else {
                 let formula = |value| g.derived_stat(stat, |_| value).unwrap();
                 let live = actor::inspect_actor_value(g, PLAYER, code).unwrap_or_default();
-                let other = base - formula(av::capped(code, live));
+                let other = base - formula(av::effective(PLAYER, code, live));
                 primary.map(|v| other + formula(v))
             };
             // HP and AP are capacities here, not the amount left after use.
@@ -126,8 +123,8 @@ impl SpecialSheet {
             figures.push(luck.map(|l| g.skill_formula(av::BARTER, 0.0, l) - g.skill_formula(av::BARTER, 0.0, 0.0)).text("All skills bonus", ""));
         }
         for s in av::SKILLS.filter(|&s| s != av::BIG_GUNS && av::governing_attribute(s) == Some(code)) {
-            let value = skill(g, s, actor::inspect_permanent_actor_value(g, PLAYER, s), Some((primary, luck)));
-            figures.push(value.map(|v| av::capped(s, v).round()).text(&skill_name(g, s), ""));
+            let value = skill(g, s, None, Some((primary, luck)));
+            figures.push(value.map(|v| av::effective(PLAYER, s, v).round()).text(&skill_name(g, s), ""));
         }
         describe(figures, description)
     }
@@ -139,18 +136,18 @@ pub fn skill_description(g: &mut Game, code: u16, preview: i32, description: &st
     if !av::SKILLS.contains(&code) {
         return description.to_owned();
     }
-    skill_text(g, code, skill(g, code, f64::from(preview), None), description)
+    skill_text(g, code, skill(g, code, Some(f64::from(preview)), None), description)
 }
 
 /// The Stats row and its description use the same numbers, including effects on
 /// the governing attribute. Return the uncapped current and permanent values.
 pub fn current_skill(g: &Game, code: u16, description: &str) -> (f64, f64, String) {
-    let levels = skill(g, code, actor::inspect_permanent_actor_value(g, PLAYER, code), None);
+    let levels = skill(g, code, None, None);
     (levels.shown, levels.permanent, skill_text(g, code, levels, description))
 }
 
 fn skill_text(g: &Game, code: u16, levels: Figure, description: &str) -> String {
-    let value = levels.map(|v| av::capped(code, v));
+    let value = levels.map(|v| av::effective(PLAYER, code, v));
     let display = if g.tweaks.detailed_stats { levels } else { value };
     let mut figures = vec![display.map(f64::round).text(&skill_name(g, code), "")];
     match code {

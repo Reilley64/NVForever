@@ -189,9 +189,9 @@ pub fn npc_clip_timing(clips: &ClipTiming, automatic: bool) -> ClipTiming {
 /// perks' Reload Speed entry point: 0.5 + 0.1 × Agility, so 1 at Agility 5, 0.6 at 1 and
 /// 1.5 at 10 [documented: Fallout Wiki, Agility (Fallout: New Vegas): the reload time is
 /// the weapon's ÷ ((0.5 + Agility × 0.1) × Rapid Reload's 1.25); no setting in the
-/// masters names it, observed]. Agility is read within 1 to 10.
+/// masters names it, observed]. Bonuses above 10 follow the same slope.
 pub fn reload_rate(agility: f32) -> f32 {
-    0.5 + 0.1 * agility.clamp(1.0, 10.0)
+    0.5 + 0.1 * agility.max(1.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]

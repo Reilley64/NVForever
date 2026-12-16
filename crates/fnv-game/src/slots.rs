@@ -102,7 +102,9 @@ fn hit(line: [u8; REELS]) -> Hit {
 
 /// AdjustReels. None requests another full spin, including a fresh Luck roll.
 fn adjust(mut line: [u8; REELS], luck: i32, roll: i32) -> Option<[u8; REELS]> {
-    if roll + 10 * (luck - 5).abs() <= 100 {
+    // Even at high Luck a miss must have a way out of the retry loop.
+    // Keep roll zero unadjusted, as at Luck 15.
+    if roll + 10 * (luck - 5).abs().min(10) <= 100 {
         return Some(line);
     }
     match hit(line) {
@@ -318,6 +320,8 @@ mod tests {
         assert_eq!(r.spin_by(10, || draws.next().unwrap()), [12, 0, 1]);
         assert_eq!(draws.next(), None);
         assert_eq!(adjust([0, 1, 2], 10, 50), Some([0, 1, 2]));
+        assert_eq!(adjust([0, 1, 2], 11, 50), None);
+        assert_eq!(adjust([0, 1, 2], 20, 0), Some([0, 1, 2]));
         assert_eq!(adjust([0, 1, 2], 5, 99), Some([0, 1, 2]));
         assert_eq!(adjust([0, 12, 0], 1, 60), Some([0, 12, 0]));
         assert_eq!(adjust([0, 12, 0], 1, 61), Some([0, 13, 0]));

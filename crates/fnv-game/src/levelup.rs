@@ -157,7 +157,7 @@ impl SkillSheet {
         let skills = menu_skills(g);
         let tag_mult = setting(g, "iSkillPointsTagSkillMult", 1.0).max(1.0) as i32;
         // GetPermanentActorValue floors (PlayerCharacter::GetPermanentActorValue @fnv 0x0093ad30).
-        let start = skills.iter().map(|&s| actor::permanent_value(g, FormId::PLAYER_REF, s).unwrap_or(0.0).floor() as i32).collect();
+        let start = skills.iter().map(|&s| g.allocation_skill(s).floor() as i32).collect();
         let per_point = skills.iter().map(|s| if g.player.tag_skills.contains(s) { tag_mult } else { 1 }).collect();
         let mut sheet = SkillSheet::new(skills, start, per_point, points_for(g, level));
         // The player's tweak: each skill's most is its base and its governing attribute's
@@ -173,8 +173,8 @@ impl SkillSheet {
                     continue;
                 }
                 let Some(attribute) = crate::actor_values::governing_attribute(skill) else { continue };
-                let special = actor::actor_value(g, FormId::PLAYER_REF, attribute).unwrap_or(0.0);
-                let luck = actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::LUCK).unwrap_or(0.0);
+                let special = actor::actor_value_base(g, FormId::PLAYER_REF, attribute);
+                let luck = actor::actor_value_base(g, FormId::PLAYER_REF, crate::actor_values::LUCK);
                 let cap = (t.skill_cap_base + special * t.skill_cap_per_special + luck * t.skill_cap_per_luck).round() as i32;
                 sheet.caps[i] = cap.min(t.skill_cap_most).min(SKILL_MAX);
             }
@@ -340,6 +340,7 @@ impl PerkSheet {
     /// starts with Confirmed Bachelor]. The co-op perks are offered only in a co-op game
     /// (`crate::coop_perks`), so a single player game lists what the original does [design].
     pub fn of_player(g: &mut Game, level: i32) -> PerkSheet {
+        let training = g.data.by_edid("IntenseTraining");
         let offered: Vec<FormId> = g
             .data
             .perks
@@ -359,7 +360,8 @@ impl PerkSheet {
             .map(|id| {
                 let p = g.perk_def(id).expect("offered perk exists");
                 let (min, name) = (p.min_level, p.name.to_lowercase());
-                let (met, missing_stats) = if i32::from(min) <= level { requirements(g, id) } else { (false, false) };
+                let maxed = Some(id) == training && chargen::SpecialSheet::of_player(g).values.iter().all(|&v| v >= chargen::SPECIAL_MAX);
+                let (met, missing_stats) = if !maxed && i32::from(min) <= level { requirements(g, id) } else { (false, false) };
                 let newly_reached = i32::from(min) > prior_level;
                 let light = if met {
                     let new = g.player.last_perk_choices.as_ref().map_or(newly_reached, |(_, old)| !old.contains(&id));

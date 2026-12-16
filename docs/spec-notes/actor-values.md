@@ -53,10 +53,18 @@ An actor value is a base value and three pools added to it [documented: ActorVal
   it then adds three pools"].
 - `ResetHealth` clears the damage of Health and of the seven limb conditions
   [documented: ResetHealth, "restores the actor's health and cures crippling damage"].
-- The game calculates with a value kept inside its range: S.P.E.C.I.A.L. 1 to 10, skills
-  0 to 100; the stored value may lie outside [documented: GetThresholdedActorValue;
-  ModActorValue, "can exceed the maximum cap"]. The formulas below read their inputs
-  that way (`actor_values::capped`).
+- **Fork rule:** 10 S.P.E.C.I.A.L. and 100 skill are spending limits, not
+  ceilings on the Courier's effective stats. `actor_values::effective` keeps the
+  floors of 1 and 0. NPCs and scripts explicitly asking for
+  `GetThresholdedActorValue` keep the original upper limits too.
+  The Pip-Boy and the formulas below include bonuses above the spending limits.
+  For example, with default settings Strength 12 gives 270 carry weight and
+  Agility 11 gives 98 AP. Skills also benefit from their governing attribute
+  and Luck above 10. Removing equipment removes its contribution, not spent points.
+- This extends formulas, not their output limits or tables. Item condition still
+  stops at 100%, checks still need only their stated threshold, and a tiered
+  effect with no higher tier stays at its top tier. Casino Luck includes bonuses;
+  slots retain a chance to accept a miss even at Luck 16 or more.
 - The formulas read the *current* value of the attribute or skill they use, so damage
   to Charisma lowers Barter while it lasts [hypothesis; the wiki does not say which
   value feeds them]. Health's maximum is the exception: it reads permanent Endurance, as

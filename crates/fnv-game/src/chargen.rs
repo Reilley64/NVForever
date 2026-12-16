@@ -166,7 +166,9 @@ impl SpecialSheet {
             let sum: i32 = s.values.iter().sum();
             match m {
                 crate::functions::ui::SpecialMenu::Add(n) => {
-                    s.total = sum + n;
+                    // Even a scripted award must leave a completable sheet.
+                    let room: i32 = s.values.iter().map(|&v| (SPECIAL_MAX - v).max(0)).sum();
+                    s.total = sum + n.clamp(0, room);
                     s.floor = s.values;
                 }
                 crate::functions::ui::SpecialMenu::Set(n) => s.total = n,
@@ -321,10 +323,10 @@ impl TagSheet {
     /// ⌈Luck / 2⌉, plus 15].
     pub fn value(&self, g: &mut Game, skill: u16) -> i32 {
         let bonus = crate::combat::setting(g, "fAVDTagSkillBonus", 15.0);
-        let now = actor::actor_value_base(g, FormId::PLAYER_REF, skill);
+        let now = g.allocation_skill(skill);
         let was = if g.player.tag_skills.contains(&skill) { bonus } else { 0.0 };
         let will = if self.tagged.contains(&skill) { bonus } else { 0.0 };
-        av::capped(skill, now - was + will).round() as i32
+        av::effective(FormId::PLAYER_REF, skill, now - was + will).round() as i32
     }
 
     /// Done: the player's tags become the sheet's.

@@ -22,10 +22,9 @@
 //!   Assistance): AIDT.
 //! - **Limb conditions** (25–31): 100. **Everything else**: 0.
 //!
-//! Formulas read the *current* value of the attribute or skill they use, kept within
-//! its range (1–10, 0–100) [documented: GECK wiki GetThresholdedActorValue, the game
-//! calculates with the capped value; hypothesis: that the current and not the base value
-//! feeds them]. The value's pools (SetActorValue's override, the permanent modifier, the
+//! Formulas use the current value. The player's bonuses can exceed the allocation
+//! limits; NPCs and GetThresholdedActorValue retain the original ceilings.
+//! The value's pools (SetActorValue's override, the permanent modifier, the
 //! damage) are `functions::actor`'s.
 
 use crate::combat::setting;
@@ -147,13 +146,27 @@ pub fn governing_attribute(skill: u16) -> Option<u16> {
     SKILLS.contains(&skill).then(|| GOVERNING[(skill - BARTER) as usize])
 }
 
-/// The value kept within the range the game calculates with: S.P.E.C.I.A.L. 1–10, skills
+/// The original script thresholds: S.P.E.C.I.A.L. 1–10, skills
 /// 0–100, others as they are [documented: GECK wiki GetThresholdedActorValue].
 pub fn capped(code: u16, v: f64) -> f64 {
     if SPECIALS.contains(&code) {
         v.clamp(1.0, 10.0)
     } else if SKILLS.contains(&code) {
         v.clamp(0.0, 100.0)
+    } else {
+        v
+    }
+}
+
+/// A player's bonuses count beyond the limits on spending points. Keep the
+/// original lower bounds, and both bounds for NPCs.
+pub fn effective(actor: FormId, code: u16, v: f64) -> f64 {
+    if actor != FormId::PLAYER_REF {
+        capped(code, v)
+    } else if SPECIALS.contains(&code) {
+        v.max(1.0)
+    } else if SKILLS.contains(&code) {
+        v.max(0.0)
     } else {
         v
     }
@@ -448,7 +461,7 @@ impl<'a> Game<'a> {
     /// The current value of an actor value as the formulas read it: within its range, 0
     /// when it cannot be read.
     fn formula_input(&self, r: FormId, code: u16) -> f64 {
-        capped(code, actor::inspect_actor_value(self, r, code).unwrap_or(0.0))
+        effective(r, code, actor::inspect_actor_value(self, r, code).unwrap_or(0.0))
     }
 
     /// The skill formula for a value of the skill's attribute and of Luck: the skill's
@@ -469,6 +482,19 @@ impl<'a> Game<'a> {
         let attribute = self.formula_input(r, GOVERNING[(skill - BARTER) as usize]);
         let luck = self.formula_input(r, LUCK);
         self.skill_formula(skill, attribute, luck)
+    }
+
+    /// Unlike GetPermanentActorValue, the allocation sheet must exclude temporary
+    /// changes to the governing attribute and Luck as well as to the skill itself.
+    pub(crate) fn allocation_skill(&self, skill: u16) -> f64 {
+        let player = FormId::PLAYER_REF;
+        let value = actor::inspect_permanent_actor_value(self, player, skill);
+        let Some(primary) = governing_attribute(skill) else { return value };
+        if self.extra.get(&player).is_some_and(|e| e.actor_values.contains_key(&skill)) {
+            return value;
+        }
+        let input = |c| effective(player, c, actor::inspect_permanent_actor_value(self, player, c));
+        value + (self.skill_formula(skill, input(primary), input(LUCK)) - self.derived_skill(player, skill))
     }
 
     /// The player's tag bonus on `skill`: fAVDTagSkillBonus when it is tagged, else 0.
@@ -505,7 +531,7 @@ impl<'a> Game<'a> {
         self.derived_skill(r, skill)
     }
 
-    /// Derived values that take a single capped input. The character sheet can
+    /// Derived values that take a single effective input. The character sheet can
     /// supply its pending attributes without writing them into the player.
     pub(crate) fn derived_stat(&self, code: u16, input: impl Fn(u16) -> f64) -> Option<f64> {
         Some(match code {

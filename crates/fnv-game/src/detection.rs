@@ -47,7 +47,7 @@
 //! sight, light, movement; the engine's to measure). [`Detections`] holds the latest
 //! value of each pair for the script functions.
 
-use crate::actor_values::{capped, PERCEPTION, SNEAK};
+use crate::actor_values::{effective, PERCEPTION, SNEAK};
 use crate::combat::setting;
 use crate::functions::actor::actor_value;
 use crate::functions::{Args, Ctx};
@@ -681,9 +681,9 @@ impl Game<'_> {
         let av = |g: &mut Game, code: u16| actor_value(g, r, code).unwrap_or(0.0);
         let (armor_weight, armor_class) = self.body_armor(r).unwrap_or((0.0, ArmorClass::Light));
         let s = Side {
-            perception: capped(PERCEPTION, av(self, PERCEPTION)),
+            perception: effective(r, PERCEPTION, av(self, PERCEPTION)),
             night_eye: av(self, NIGHT_EYE) != 0.0,
-            sneak: capped(SNEAK, av(self, SNEAK)),
+            sneak: effective(r, SNEAK, av(self, SNEAK)),
             invisible: av(self, INVISIBILITY) >= 1.0 || av(self, CHAMELEON) >= 1.0,
             armor_weight,
             armor_class,

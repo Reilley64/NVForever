@@ -361,7 +361,7 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
             };
             row.description = description;
             let detailed = g.tweaks.detailed_stats;
-            let cap = |v: f64| if detailed { v } else { av::capped(code, v) };
+            let cap = |v: f64| if detailed { v } else { av::effective(FormId::PLAYER_REF, code, v) };
             let (shown, permanent) = (cap(shown), cap(permanent));
             row.value = Some(model::whole(shown));
             row.mark = model::modified_mark(shown, permanent).map(|m| if skill || detailed { format!("({:+})", (shown.round() - permanent.round()) as i64) } else { m.to_string() });

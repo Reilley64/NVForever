@@ -429,18 +429,15 @@ fn chosen(listed: impl Iterator<Item = FormId>, walking: impl Iterator<Item = Fo
 }
 
 /// How far the compass shows actors: the player's Perception × [`ACTOR_RANGE_PER_PERCEPTION`],
-/// or its most, Perception 10's, with Enhanced Sensors (entry point 69 Has Improved
+/// or at least Perception 10's with Enhanced Sensors (entry point 69 Has Improved
 /// Detection, "Max compass range" [documented: GECK wiki Perk entry points];
 /// perk-entry-points.md §13).
 pub(crate) fn actor_range(g: &mut fnv_game::Game) -> f32 {
     let perception = fnv_game::functions::actor_value_capped(g, FormId::PLAYER_REF, fnv_game::actor_values::PERCEPTION) as f32;
     let sensors = g.player_has_entry(fnv_game::perks::HAS_IMPROVED_DETECTION);
-    let p = if sensors { MAX_PERCEPTION } else { perception.max(1.0) };
+    let p = if sensors { perception.max(10.0) } else { perception.max(1.0) };
     p * ACTOR_RANGE_PER_PERCEPTION
 }
-
-/// The most a SPECIAL reaches [documented: GECK wiki Actor Value Indices, 1 to 10].
-const MAX_PERCEPTION: f32 = 10.0;
 
 /// How far the compass shows map markers: the load order's `iMapMarkerVisibleDistance`,
 /// else [`MARKER_RANGE`]; the player's Perception plays no part (see the module notes;
