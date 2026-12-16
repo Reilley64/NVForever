@@ -358,6 +358,10 @@ pub struct ReadAhead {
 type CellActors = Vec<(u32, u32, bool)>;
 
 impl ReadAhead {
+    pub(crate) fn has_actors(&self, world: u32, grid: (i32, i32)) -> bool {
+        self.cell_actors.0 == world && self.cell_actors.1.get(&grid).is_some_and(|actors| !actors.is_empty())
+    }
+
     /// Cache one square's placement metadata before it joins the actor
     /// read-ahead ring. Don't request parts or mark any resident present.
     pub(crate) fn prepare_edge(&mut self, world: &WorldData, centre: (i32, i32), radius: i32, (dx, dy): (i32, i32)) {
@@ -939,6 +943,10 @@ mod tests {
         }
         assert!((1..=7).all(|y| ahead.cell_actors.1.contains_key(&(-6, y))));
         assert!(ahead.jobs.is_empty() && ahead.centre.is_none());
+        assert!(!ahead.has_actors(world.world, (-6, 4)));
+        ahead.cell_actors.1.get_mut(&(-6, 4)).unwrap().push((7, 8, true));
+        assert!(ahead.has_actors(world.world, (-6, 4)));
+        assert!(!ahead.has_actors(world.world + 1, (-6, 4)));
     }
 
     #[test]
