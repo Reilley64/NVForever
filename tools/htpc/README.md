@@ -134,3 +134,48 @@ state, HDR, FSR and Gamescope settings. Check the run log, not just the flags.
 - `NVF_MEMORY_PSI=log`: inspect `Linux memory PSI some` and `keep unused`.
   `NVF_MEMORY_PSI=1` also shortens idle cache retention in steps when
   sustained memory stalls coincide with low available RAM.
+
+## Session profiles on Linux
+
+Use a separate optimized build of the same engine revision as your installed
+release. From `engine/`, set a separate `CARGO_TARGET_DIR` and run
+`cargo build --release --locked -p nvforever --features nvforever/tracy`.
+Keep the regular executable. In a private `profiling/` directory next to it, put:
+
+- The new `nvforever`, this directory's `session_profile.py`, and a text file
+  named `revision` with the build's Git SHA.
+- `tracy-capture` and `tracy-csvexport` from Tracy 0.14.1, matching the
+  client in the engine lockfile. No allocation tracing is needed.
+- Relative links to the release's schemas, lang and upscaler libraries.
+  Hard-link the regular executable as `profiling/release` so replacing the
+  regular executable by rename disables the old profiling build.
+
+Set `NVF_SESSION_PROFILE=1` for `nvforever.sh` to use this build. Set it to
+`0` for the regular build. No test settings or open network ports are needed.
+The launcher filters noisy scheduler and query spans, retaining system names.
+Confirm any performance fix on the regular build.
+
+The collector saves private JSON every 15 seconds and at exit under
+`$XDG_STATE_HOME/nvforever/profiles` (default `~/.local/state/nvforever/profiles`).
+From the installation directory, read the newest summary first. Only export a
+saved trace if needed, after closing the game:
+
+```sh
+python3 -ISB profiling/session_profile.py
+python3 -ISB profiling/session_profile.py --zones /path/to/capture.tracy
+```
+
+Each report covers one engine process. Frame times exclude non-gameplay,
+gaps of two seconds or more and the first second after a break. A hitch
+is at least 24 ms and 1.45 times the recent median. The eight worst rows
+give milliseconds, elapsed seconds, frame number, cell and Tracy connection
+flag. `during_tracy` is a subset of `gameplay`. `missed` counts gaps in
+frame numbers. The game drops samples instead of waiting for disk I/O.
+
+Six-second localhost samples start after a few seconds of play, then every
+five gameplay minutes or after a hitch, with a 90-second cooldown. A follow-up
+cannot recover the triggering frame. Low free RAM or disk space skips a sample.
+Keep up to 24 summaries and eight captures (256 MiB total after rotation);
+older report entries can refer to expired captures. Raw traces may contain
+paths and log messages. Keep them private. CPU self times across threads
+overlap, and GPU passes can nest. Don't add them to estimate frame time.
