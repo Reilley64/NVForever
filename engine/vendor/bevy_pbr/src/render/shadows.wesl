@@ -378,6 +378,18 @@ fn fetch_directional_shadow(
     return shadow;
 }
 
+// DIAGNOSTIC ONLY: multiply the sun's light by a colour per cascade (red, green, blue,
+// yellow), unchanged beyond the last one, so the cascades' extent shows under any lighting.
+fn nvf_diag_cascade_tint(light_id: u32, view_z: f32) -> vec3<f32> {
+    let light = &view_bindings::lights.directional_lights[light_id];
+    let i = get_cascade_index(light_id, view_z);
+    if (i >= (*light).num_cascades) {
+        return vec3(1.0);
+    }
+    var c = array<vec3<f32>, 4>(vec3(1.0, 0.25, 0.25), vec3(0.3, 1.0, 0.3), vec3(0.35, 0.45, 1.0), vec3(1.0, 1.0, 0.2));
+    return c[min(i, 3u)];
+}
+
 fn cascade_debug_visualization(
     output_color: vec3<f32>,
     light_id: u32,

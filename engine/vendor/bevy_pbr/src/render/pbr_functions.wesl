@@ -1280,7 +1280,7 @@ fn nvf_apply_pbr_lighting(
         }
 
         @if(DIRECTIONAL_LIGHT_SHADOW_MAP_DEBUG_CASCADES)
-        light_contrib = shadows::cascade_debug_visualization(light_contrib, i, view_z);
+        light_contrib = light_contrib * shadows::nvf_diag_cascade_tint(i, view_z);
         direct_light += light_contrib * shadow;
         // NVForever display-value sum: the light's diffuse light as a display value.
         @if(NVF_LIGHTS_DISPLAY)
