@@ -145,17 +145,18 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             XVal::Num(0.0)
         }
         // [documented: RemoveItemTarget] `item target [quantity, ≤0 all]`: the items move
-        // to the target with their state [observed: 2 stimpaks moved, Doc 2 to 4].
+        // to the target with their state [observed: 2 stimpaks moved, Doc 2 to 4]. Each
+        // unit keeps its condition and weapon mods, as a container transfer keeps them
+        // (`World::transfer`); a remove and a fresh add gave the target new full-health
+        // units without mods [design: the page's "with their state" read as condition and
+        // mods; the original's handling of mods unprobed].
         "removeitemtarget" => {
             let (Some(from), Some(item), Some(to)) = (subject, form(args, 0), form(args, 1)) else { return Some(Ok(XVal::Num(0.0))) };
             let have = g.world.inventory_mut(from).map(|inv| inv.count(item)).unwrap_or(0);
             let q = num(args, 2, 0.0) as i32;
             let n = if q <= 0 { have } else { q.min(have) };
             if n > 0 {
-                let moved = g.world.remove_item(from, item, n).unwrap_or(0);
-                if moved > 0 {
-                    let _ = g.world.add_item(to, item, moved);
-                }
+                let _ = g.world.transfer(from, to, item, n);
             }
             XVal::Num(0.0)
         }
@@ -191,3 +192,7 @@ mod w6d10_getdistance3d_tests;
 #[cfg(test)]
 #[path = "w6d11_clamp_tests.rs"]
 mod w6d11_clamp_tests;
+
+#[cfg(test)]
+#[path = "removeitemtarget_state_tests.rs"]
+mod removeitemtarget_state_tests;
