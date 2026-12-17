@@ -19,6 +19,10 @@ then `playtest-list-4.md` and `playtest-list-5.md`), the queue of 2026-10-20, th
 handovers of 2026-10-21/22, the outstanding audit of 2026-10-23 and the site update.
 Script extender compatibility (xNVSE, JIP LN, JohnnyGuitar as engine code, no DLLs):
 `docs/design/extender-compat.md`, core tasks in `docs/handoff/extender-core-tasks.md`.
+Engine reference: the byte-matching decompilations of `FalloutNV.exe` 1.4.0.525
+(`../fnv_decomp/`) and `Fallout3.exe` 1.7.0.3 (`../f3_decomp/`) next to this checkout. Read
+them where the original's behaviour matters (how a function, setting or record is handled);
+treat the checkouts as read-only.
 
 ## Charter (non-negotiable)
 
