@@ -477,10 +477,15 @@ pub fn show_inventory(g: &mut Game, ctx: &ConsoleCtx, _a: &[String]) -> Result<V
     for (item, extra, n) in groups {
         let name = g.world.forms.get(item).and_then(|i| i.name.clone()).map(|n| format!(" \"{n}\"")).unwrap_or_default();
         let worn = if extra.equipped { " (equipped)" } else { "" };
-        let cond = extra.condition.map(|c| format!(" condition {c:.0}")).unwrap_or_default();
-        out.push(format!("  {n} x {} {}{name}{worn}{cond}", item, g.data.name(item)));
+        out.push(format!("  {n} x {} {}{name}{worn}{}", item, g.data.name(item), condition_text(extra.condition)));
     }
     Ok(out)
+}
+
+/// An inventory line's condition: the kept fraction of full health as a percentage (it was
+/// printed with no decimals as a fraction, so every worn item read "condition 0").
+fn condition_text(condition: Option<f32>) -> String {
+    condition.map(|c| format!(" condition {:.0}%", c * 100.0)).unwrap_or_default()
 }
 
 /// `GetActorValueInfo <actor value>` (`getavinfo`): the actor value's parts on the selected
@@ -1112,6 +1117,13 @@ pub fn call_has_expression(g: &Game, line: &str, func: &str, args: &[String]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_condition_reads_as_a_percentage() {
+        assert_eq!(condition_text(Some(0.4)), " condition 40%");
+        assert_eq!(condition_text(Some(1.0)), " condition 100%");
+        assert_eq!(condition_text(None), "");
+    }
 
     #[test]
     fn calls_split_into_reference_function_and_words() {
