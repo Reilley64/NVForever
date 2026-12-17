@@ -1289,6 +1289,11 @@ impl SunShadowKey {
         match self.phase {
             _ if !crate::sky::casts_sun_shadows(self.shadows, self.distance) => None,
             SunShadows::Faded => None,
+            // DIAGNOSTIC (not for release): NVF_DIAG_MOON_FAR=<units> adds a second moon cascade out to there.
+            SunShadows::Moon if std::env::var("NVF_DIAG_MOON_FAR").is_ok() => {
+                let far: f32 = std::env::var("NVF_DIAG_MOON_FAR").unwrap().parse().unwrap();
+                Some(CascadeShadowConfig { bounds: vec![MOON_SHADOW_DISTANCE.min(self.distance), far], overlap_proportion: 0.2, minimum_distance: 5.0 })
+            }
             SunShadows::Moon => Some(crate::sky::shadow_cascades(MOON_SHADOW_DISTANCE.min(self.distance), 1.0, crate::sky::CascadeLayout::Spaced(1), self.map)),
             SunShadows::Day => Some(crate::sky::shadow_cascades(self.distance, self.reach, self.cascades, self.map)),
         }
