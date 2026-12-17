@@ -3944,6 +3944,10 @@ impl SpecializedMeshPipeline for MeshPipeline {
         } else if shadow_filter_method == MeshPipelineKey::SHADOW_FILTER_METHOD_TEMPORAL {
             shader_defs.push("SHADOW_FILTER_METHOD_TEMPORAL".into());
         }
+        // DIAGNOSTIC ONLY: tint each sun shadow cascade (`NVF_DIAG_SHOW_CASCADES=1`).
+        if std::env::var("NVF_DIAG_SHOW_CASCADES").is_ok_and(|v| v.trim() == "1") {
+            shader_defs.push("DIRECTIONAL_LIGHT_SHADOW_MAP_DEBUG_CASCADES".into());
+        }
 
         if key.contains(MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE) {
             shader_defs.push("VIEW_TRANSMISSION_TEXTURE".into());
