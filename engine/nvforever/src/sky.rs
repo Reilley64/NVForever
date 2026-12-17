@@ -2897,6 +2897,13 @@ pub fn prepare_sun_slice_hulls(
 /// hold casters for nothing. Kept: whatever comes within [`SLICE_MARGIN_TEXELS`] of the
 /// outline, for the shadow filter's reach.
 #[allow(clippy::type_complexity)]
+/// DIAGNOSTIC ONLY: `NVF_DIAG_GRASS_SHADOW_CASCADES=<n>` lets grass cast into the first
+/// `n` cascades (default 1, as before).
+fn grass_shadow_cascades() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("NVF_DIAG_GRASS_SHADOW_CASCADES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1))
+}
+
 pub fn sun_casters_over_slice(
     mut suns: Query<(Entity, &mut bevy::camera::visibility::CascadesVisibleEntities, &bevy::light::Cascades, &CascadeShadowConfig, &GlobalTransform), With<Sun>>,
     views: Query<(&GlobalTransform, &Projection)>,
@@ -2977,7 +2984,7 @@ pub fn sun_casters_over_slice(
                 // Already slice-culled inline during `check_dir_light_mesh_visibility` [design].
                 // Still strip grass chunks from Cascade 1+ so foreground grass only casts in Cascade 0.
                 if pre_culled.and_then(|p| p.get(cascade_idx)).is_some_and(Option::is_some) {
-                    if cascade_idx > 0 {
+                    if cascade_idx >= grass_shadow_cascades() {
                         list.entities.retain(|e| !casters.get(*e).is_ok_and(|(_, _, is_grass)| is_grass));
                     }
                     continue;
@@ -2999,7 +3006,7 @@ pub fn sun_casters_over_slice(
                         let Some((centre, base_reach, is_grass)) = projected else { return true };
                         // Grass casts shadows only into near-field Cascade 0 (bounded shadow cost,
                         // crisp foreground tuft grounding under Physical lighting) [design, #6075].
-                        if is_grass && cascade_idx > 0 {
+                        if is_grass && cascade_idx >= grass_shadow_cascades() {
                             return false;
                         }
                         overlaps_edges(&edges, centre, base_reach + Vec2::splat(margin))
@@ -3009,7 +3016,7 @@ pub fn sun_casters_over_slice(
                         let Ok((aabb, at, is_grass)) = casters.get(*e) else { return true };
                         // Grass casts shadows only into near-field Cascade 0 (bounded shadow cost,
                         // crisp foreground tuft grounding under Physical lighting) [design, #6075].
-                        if is_grass && cascade_idx > 0 {
+                        if is_grass && cascade_idx >= grass_shadow_cascades() {
                             return false;
                         }
                         let (centre, base_reach) = project_caster_bounds(aabb, at, lx, ly);
