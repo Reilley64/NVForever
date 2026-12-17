@@ -573,6 +573,16 @@ shadows, nvforever light_shadows.rs, docs/design/graphics-enhanced.md §3.17), m
   (`shadows.wesl`, `nvf_sample_directional_pcss`, nvf-assets `nif_material.wesl`). Before,
   the kind was guessed from `abs(texel_size - SPOT_SHADOW_TEXEL_SIZE) > 1e-6`, which a
   cascade 55 units across on a 4096 map matched bit for bit.
+- `src/render/shadows.wesl`, `fetch_directional_shadow`: for a light flagged
+  `DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT` (the sun, and the moon by night) the shadow
+  ends at the last cascade's far bound measured as the fragment's distance from the eye, and
+  fades out with a smoothstep over the last 20 % of that range with one cascade, 15 % with
+  more (`nvf_sun_shadow_fade`); Bevy ends every directional shadow at the view depth of the
+  last far bound, a plane across the view, with no fade. Turning on the spot moved ground
+  near that plane in and out of shadow (worst at the sides of the screen and with the moon's
+  3,000-unit range). Cascade selection and the blend between cascades keep Bevy's depth
+  bands; a fragment nearer than the range is nearer in depth too, so its cascade covers it.
+  Other directional lights (the first-person arms' shade light) are Bevy's.
 - `src/render/shadows.wesl`: Bevy's `fetch_point_shadow` and `fetch_spot_shadow` are renamed
   `nvf_fetch_point_shadow_unfaded` and `nvf_fetch_spot_shadow_unfaded` (the spot one takes
   its layer from `nvf_spot_shadow_layer`); new `fetch_point_shadow` and `fetch_spot_shadow`

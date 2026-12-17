@@ -1,5 +1,5 @@
 import package::render::{
-    mesh_view_types::POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE,
+    mesh_view_types::{POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE, DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT},
     mesh_view_bindings as view_bindings,
     shadow_sampling::{
         SPOT_SHADOW_TEXEL_SIZE, sample_shadow_cubemap, sample_shadow_cubemap_pcss,
@@ -337,6 +337,20 @@ fn sample_directional_cascade(
     );
 }
 
+// NVForever: the share of the outdoor sun's (and moon's) shadow range, at its far end, over
+// which its shadow fades out: a fifth of the moon's single cascade (600 of 3,000 units),
+// 15 % of the sun's cascades (1,800 of 12,000 at Quality). Unreal fades the last tenth,
+// Godot and Unity the last fifth [engineering choice, after those engines' defaults].
+const NVF_SUN_SHADOW_FADE_ONE_CASCADE: f32 = 0.2;
+const NVF_SUN_SHADOW_FADE_CASCADES: f32 = 0.15;
+
+// NVForever: how far the outdoor sun's shadow has faded out at a fragment `distance` units
+// from the eye, 0 (whole) to 1 (gone), for a range ending at `reach`.
+fn nvf_sun_shadow_fade(distance: f32, reach: f32, num_cascades: u32) -> f32 {
+    let share = select(NVF_SUN_SHADOW_FADE_CASCADES, NVF_SUN_SHADOW_FADE_ONE_CASCADE, num_cascades == 1u);
+    return smoothstep(reach * (1.0 - share), reach, distance);
+}
+
 fn fetch_directional_shadow(
     light_id: u32,
     frag_position: vec4<f32>,
@@ -349,6 +363,22 @@ fn fetch_directional_shadow(
 
     if (cascade_index >= (*light).num_cascades) {
         return 1.0;
+    }
+
+    // NVForever: the outdoor sun's (and moon's) shadow ends by the fragment's distance from
+    // the eye and fades out before it, instead of ending at the view depth of its last
+    // cascade. A depth limit is a plane across the view: turning on the spot moved ground
+    // tens of metres out in and out of the shadow, most at the sides of the screen, with no
+    // fade. A fragment nearer than the range is nearer than it in depth too, so the cascade
+    // the depth picks still covers it. The cascades within keep Bevy's depth bands.
+    var fade = 0.0;
+    if (((*light).flags & DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u) {
+        let reach = (*light).cascades[(*light).num_cascades - 1u].far_bound;
+        let distance = length(frag_position.xyz - view_bindings::view.world_position.xyz);
+        fade = nvf_sun_shadow_fade(distance, reach, (*light).num_cascades);
+        if (fade >= 1.0) {
+            return 1.0;
+        }
     }
 
     var shadow = sample_directional_cascade(
@@ -375,7 +405,7 @@ fn fetch_directional_shadow(
             shadow = mix(shadow, next_shadow, (-view_z - next_near_bound) / (this_far_bound - next_near_bound));
         }
     }
-    return shadow;
+    return mix(shadow, 1.0, fade);
 }
 
 fn cascade_debug_visualization(
