@@ -499,6 +499,17 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   the OPEN sign white. The two string-light shapes are the only visible shapes with a
   `_n` texture in slot 2 and a non-black emissive colour; their shader flags equal the
   OPEN sign's (0x82000101), so no flag tells them apart [observed].
+  A glow map the load order does not have counts as none: the emissive colour lights the
+  whole surface, as for a shape with no slot 2 [documented: fnv_decomp
+  `BSShaderTextureSet::GetTexture` 0x00ba87f0 → `BSShaderManager::GetTexture` 0x00b55840
+  makes no texture for a file the file finder cannot find, so the shape's glow slot (+0xb4)
+  stays empty and no placeholder takes its place; `BSShaderPPLightingProperty::GetRenderPasses_2x`
+  0x00bdf790 passes `abGlowMap` = that texture present and not face-gen, and without it
+  `AddAmbDiffTexSpecularPass_2x` picks pass 251, the pass it keeps for a non-black
+  emittance (252/253 only when the emittance is black)]. The renderer already did so
+  (test `a_glow_map_not_found_lights_the_shape_as_one_without_a_glow_map`): Courier's
+  Stash's baked Gannon Family Tesla Armor, whose slot 2 names SMIM's `_g`, glows all over
+  when SMIM is not loaded, in the original as here.
   The initial reading left BSShaderNoLightingProperty shapes unlit and ignored the
   emissive colour: 2,663 of them have a black emissive colour (hangar lights, casino
   stairs) yet show in game,

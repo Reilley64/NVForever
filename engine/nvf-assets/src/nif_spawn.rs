@@ -4075,6 +4075,64 @@ mod tests {
         assert_eq!(glow_map(0, &empty), None);
     }
 
+    /// Every texture loads but the glow maps (`_g.dds`), which are not in the load order.
+    #[derive(Default)]
+    struct GlowMissing {
+        images: Assets<Image>,
+        glow_loads: bool,
+    }
+    impl TextureSource for GlowMissing {
+        fn texture(&mut self, name: &str, _: bool) -> Option<Handle<Image>> {
+            (self.glow_loads || !name.ends_with("_g.dds")).then(|| self.images.add(Image::default()))
+        }
+        fn lacks_alpha(&self, _: &Handle<Image>) -> bool {
+            true
+        }
+        fn alpha_is_mask(&self, _: &str) -> bool {
+            false
+        }
+        fn alpha_is_opaque(&self, _: &str) -> bool {
+            false
+        }
+        fn resolve(&self, raw_path: &str) -> String {
+            fnv_vfs::texture_path(raw_path)
+        }
+        fn pbr_set(&mut self, _: &str) -> Option<crate::authored::PbrSet> {
+            None
+        }
+        fn authored_on(&self) -> bool {
+            false
+        }
+    }
+
+    /// A lit shape whose texture set names a glow map that is not in the load order lights
+    /// as a shape without one: its emissive colour over the whole surface. The original
+    /// does the same [documented: fnv_decomp `BSShaderTextureSet::GetTexture` 0x00ba87f0 →
+    /// `BSShaderManager::GetTexture` 0x00b55840 makes no texture for a file the file finder
+    /// cannot find, so the shape's glow slot (+0xb4) stays empty;
+    /// `BSShaderPPLightingProperty::GetRenderPasses_2x` 0x00bdf790 passes `abGlowMap` =
+    /// glow texture present and not face-gen; without it
+    /// `AddAmbDiffTexSpecularPass_2x` picks pass 251, the one for a non-black emittance
+    /// with no glow map, which it leaves for 252/253 only when the emittance is black]. The
+    /// Gannon Family Tesla Armor baked by Courier's Stash with SMIM's `_g` in slot 2 glows
+    /// all over when SMIM is not loaded, in both.
+    #[test]
+    fn a_glow_map_not_found_lights_the_shape_as_one_without_a_glow_map() {
+        let mut tri = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        tri.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        let textures = |n: usize| ["armor.dds", "armor_n.dds", "armor_g.dds"][..n].iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let glowing = Props { emissive: Some([1.0, 0.45, 0.1]), emissive_mult: Some(1.0), textures: textures(3), glow: Some("armor_g.dds".into()), ..Default::default() };
+        let without = Props { textures: textures(2), glow: None, ..glowing.clone() };
+        let material = |p: &Props, glow_loads: bool| shape_material_with(p, &mut tri.clone(), &mut GlowMissing { glow_loads, ..default() }, Tangents::Generate).0;
+        // Found: the emissive colour lights through the glow map.
+        assert!(material(&glowing, true).base.emissive_texture.is_some());
+        // Not found: the colour, over the whole surface, as for no glow map at all.
+        let (missing, none) = (material(&glowing, false), material(&without, false));
+        assert!(missing.base.emissive_texture.is_none() && none.base.emissive_texture.is_none());
+        assert_eq!(missing.base.emissive, none.base.emissive);
+        assert_eq!(missing.base.emissive, LinearRgba::rgb(1.0, 0.45, 0.1));
+    }
+
     #[test]
     fn vertex_colors_cleaned() {
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
