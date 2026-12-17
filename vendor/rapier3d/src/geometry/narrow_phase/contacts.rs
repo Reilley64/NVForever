@@ -1,3 +1,4 @@
+// Modified by NVForever: quiet collider changes that wake no sleeping body; see README.nvforever.md.
 //! `NarrowPhase::compute_contacts`: the per-step contact-update drivers
 //! (single-threaded loop and broadcast parallel-for over the update
 //! candidates), plus the deferred solver-graph coloring pass.
@@ -364,8 +365,18 @@ impl NarrowPhase {
             // Wake rule (whole-island sleep): starts wake unconditionally; stops
             // never wake (touching implies same island, so a moving support means the
             // island is already awake — support loss can't strand a sleeping body).
+            // NVForever: a touch a quiet collider starts wakes a sleeping side only when
+            // the other side is an awake non-fixed body.
+            let (collider1, collider2) = {
+                let pair = &self.contact_graph.graph.edges[edge_id as usize].weight;
+                (pair.collider1, pair.collider2)
+            };
+            let quiet = (self.is_quiet(collider1) || self.is_quiet(collider2))
+                && ![parent1, parent2].into_iter().flatten().any(|h| bodies.get(h).is_some_and(|rb| !rb.is_fixed() && !rb.activation.sleeping));
             if any_active_contact {
-                strong_wake_sleeping_side(islands, bodies, parent1, parent2);
+                if !quiet {
+                    strong_wake_sleeping_side(islands, bodies, parent1, parent2);
+                }
                 let body_info = |h: Option<crate::dynamics::RigidBodyHandle>| {
                     h.map(|h| {
                         let rb = &bodies[h];
@@ -379,7 +390,7 @@ impl NarrowPhase {
                 ));
             }
 
-            islands.interaction_changed(bodies, parent1, parent2, any_active_contact);
+            islands.interaction_changed(bodies, parent1, parent2, any_active_contact && !quiet);
             // Persistent islands: a touching transition links/unlinks the
             // pair's contact edge (link merges the two islands).
             if any_active_contact {

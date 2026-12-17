@@ -1,3 +1,4 @@
+// Modified by NVForever: quiet collider changes that wake no sleeping body; see README.nvforever.md.
 //! Contact/intersection pair lifecycle: collider removal, user-change handling,
 //! pair insertion/removal in the interaction graphs (with persistent
 //! solver-structure mirroring), and broad-phase event registration.
@@ -52,9 +53,11 @@ impl NarrowPhase {
                     .copied()
                     .unwrap_or(graph_idx.contact_graph_index);
 
+                let quiet = self.is_quiet(*collider);
                 self.remove_collider(
                     intersection_graph_id,
                     contact_graph_id,
+                    quiet,
                     islands.as_deref_mut(),
                     colliders,
                     bodies,
@@ -79,6 +82,7 @@ impl NarrowPhase {
         &mut self,
         intersection_graph_id: ColliderGraphIndex,
         contact_graph_id: ColliderGraphIndex,
+        quiet: bool,
         mut islands: Option<&mut IslandManager>,
         colliders: &mut ColliderSet,
         bodies: &mut RigidBodySet,
@@ -87,7 +91,8 @@ impl NarrowPhase {
         events: &dyn EventHandler,
     ) {
         // Wake up every body in contact with the deleted collider and generate Stopped collision events.
-        if let Some(islands) = islands.as_deref_mut() {
+        // NVForever: a quiet collider's removal wakes nobody (the `else` branch's events only).
+        if let Some(islands) = islands.as_deref_mut().filter(|_| !quiet) {
             for (a, b, pair) in self.contact_graph.interactions_with(contact_graph_id) {
                 if let Some(parent) = colliders.get(a).and_then(|c| c.parent.as_ref()) {
                     islands.wake_up(bodies, parent.handle, true)

@@ -2088,7 +2088,9 @@ impl PhysState {
         self.repose_pending.remove(&id);
         // Turning them solid reports whether any were off; they are removed next anyway.
         let off = self.world.set_ref_keyframed_solid(id, true) > 0;
-        self.world.remove_ref(id);
+        // The original carries the body over, waking nothing it touched or touches now
+        // (`PhysWorld::remove_moved_ref`, `PhysWorld::quiet_ref`).
+        self.world.remove_moved_ref(id);
         let built = if FormId(id).is_dynamic() {
             if self.created.remove(&id).is_some() {
                 self.bump_ref_cell_or_created();
@@ -2102,6 +2104,9 @@ impl PhysState {
             self.built_at.remove(&id);
             self.add_ref(ctx, id)
         };
+        if built {
+            self.world.quiet_ref(id);
+        }
         if built && off {
             self.world.set_ref_keyframed_solid(id, false);
         }

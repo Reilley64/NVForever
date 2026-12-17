@@ -4,7 +4,7 @@
 `033e2edc815d61ab97bd74ed5d1cbea5ebe575218774a7cfedbd3551f0033317`.
 Its published VCS metadata names `475caa3ff4646fd9a796b67d14116256f4962bc7`
 and records `dirty: true`; the package checksum identifies the exact published
-source. All 326 published files are retained. Only the two Rust files listed
+source. All 326 published files are retained. Only the five Rust files listed
 below differ from that package, each with a modification notice. The standard
 Apache-2.0 LICENSE text is retained unchanged from the earlier vendored baseline.
 No global Cargo registry source is modified.
@@ -55,3 +55,24 @@ hit its time bound and is not counted as a pass.
 workspace, phone crashes, or any mod/profile. Those checks remain separate. The vendor's
 internal Cargo.lock is the exact published package file; it does not stand in
 for normal regeneration of the two workspace locks.
+
+## Quiet colliders (2026-12-18)
+
+[design] A third bounded change lets NVForever make a collider change that wakes no
+sleeping body, as the original's Havok worlds make such changes (docs/spec-notes/physics.md
+§4.3.1, "Changes that wake nothing"). `NarrowPhase::set_quiet(collider)` marks a collider
+until `NarrowPhase::clear_quiet()`, which `fnv_phys::PhysWorld` calls after every
+registration and step:
+
+- `src/geometry/narrow_phase/mod.rs`: the `quiet` set (not serialized) and the two methods.
+- `src/geometry/narrow_phase/pair_management.rs`: removing a quiet collider skips the
+  wake-up of every pair partner in `remove_collider` (rapier wakes each partner, touching
+  or not); its collision-stopped events are still sent.
+- `src/geometry/narrow_phase/contacts.rs`: a touching contact a quiet collider starts wakes
+  a sleeping side only when the other side is an awake non-fixed body
+  (`strong_wake_sleeping_side` and `interaction_changed`'s wake flag); the solver coloring
+  and the persistent-island link are unchanged.
+
+With no collider marked, the library behaves as published. Two sleeping islands linked by
+a quiet touch merge without waking, a path rapier already takes for joints.
+

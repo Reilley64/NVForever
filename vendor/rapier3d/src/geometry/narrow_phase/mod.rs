@@ -1,3 +1,4 @@
+// Modified by NVForever: quiet collider changes that wake no sleeping body; see README.nvforever.md.
 //! Narrow-phase collision detection: contact and intersection pair management
 //! between colliders whose broad-phase AABBs overlap, plus the persistent
 //! solver-facing bookkeeping maintained across steps.
@@ -408,6 +409,9 @@ pub struct NarrowPhase {
     /// step) skip the buffer reallocation of freshly constructed pairs.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     retired_pairs: Vec<ContactPair>,
+    /// NVForever: colliders whose changes wake no sleeping body ([`Self::set_quiet`]).
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    quiet: parry::utils::hashmap::HashMap<ColliderHandle, ()>,
 }
 
 pub(crate) type ContactManifoldIndex = usize;
@@ -451,7 +455,24 @@ impl NarrowPhase {
             force_list_valid: false,
             solver_color_todo: Vec::new(),
             soft_self: Default::default(),
+            quiet: Default::default(),
         }
+    }
+
+    /// NVForever: marks `collider` quiet until [`Self::clear_quiet`]. Removing a quiet
+    /// collider wakes none of its pair partners, and a touching contact a quiet collider
+    /// starts wakes a sleeping side only when the other side is an awake non-fixed body.
+    pub fn set_quiet(&mut self, collider: ColliderHandle) {
+        self.quiet.insert(collider, ());
+    }
+
+    /// NVForever: forgets every collider [`Self::set_quiet`] marked.
+    pub fn clear_quiet(&mut self) {
+        self.quiet.clear();
+    }
+
+    fn is_quiet(&self, collider: ColliderHandle) -> bool {
+        !self.quiet.is_empty() && self.quiet.contains_key(&collider)
     }
 
     /// Replaces the query dispatcher used by this narrow-phase.

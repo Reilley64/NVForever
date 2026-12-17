@@ -726,6 +726,28 @@ display case, and a resting dropped item not woken by `SetPos` (§4.3, `pc_drop_
   they are struck (shots, explosions: `push_ref`, `push_dynamic`) or when a body they
   touch is removed (an item picked up from under them) [observed: fnv-phys tests
   `clutter_added_asleep_*`]. Dropped items (§4.3) are added awake, as before.
+- **Changes that wake nothing** (2026-12-18). The original wakes a body only when an
+  active body meets it or the game activates it: adding or removing an entity activates
+  nothing it touches, and a body a script moves stays asleep, since the cell's world is
+  made with `m_shouldActivateOnRigidBodyTransformChange` cleared [documented: fnv_decomp
+  `hkpWorld::addEntity` 0x00c914d0, `hkpWorld::removeEntity` 0x00c91620;
+  `TESObjectCELL::InitHavok` 0x00552dc0 with the `bhkWorldCinfo` of 0x00c681c0, +0xa7 = 0;
+  `hkpRigidBody::updateBroadphaseAndResetCollisionInformationOfWarpedBody` 0x00ca8700;
+  `Script::SetPosBase` 0x005c0740 and `Script::MoveToFunctionBase` 0x005ccb20 move the
+  body through `bhkNiCollisionObject::ResetSim` 0x00c6bd00]. rapier wakes every pair
+  partner of a removed collider, touching or not, and both sides of every touch that
+  starts. So a fixed body added or removed (a static or activator a script enables or
+  disables) and the old and new collision of a reference a script moved (`repose_ref`,
+  built again: `PhysWorld::remove_moved_ref`, `quiet_ref`) are *quiet*: they wake no
+  sleeping body unless an awake moving body is in the touch (vendored rapier's quiet
+  colliders, vendor/rapier3d/README.nvforever.md). A sleeping box left in mid-air by a
+  static taken from under it stays there until something wakes it [design, as the
+  original; test `clutter_asleep_stays_when_a_static_under_it_is_removed`]. Courier's
+  Stash's reloading bench showed why: three displays touching one another, each inside a
+  hollow activator box whose faces cut into its neighbours; swapping a box woke the
+  neighbours, and an item moved up beside an awake one stayed awake, so Golden Gloves and
+  Greased Lightning fell 40 units after a refill [observed: 4 of 4 runs; test
+  `displays_a_script_moves_stay_put_while_the_boxes_round_them_change`].
 - A placed **item** (WEAP, ARMO, AMMO, MISC, ALCH, BOOK, KEYM, NOTE, IMOD, CHIP, CMNY,
   CCRD) whose model is **two or more dynamic bodies** and nothing else (the teddy bear:
   six on five limited hinges) is joined into **one rigid dynamic body**, as a dropped one

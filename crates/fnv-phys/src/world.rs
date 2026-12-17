@@ -690,7 +690,7 @@ impl PhysWorld {
         {
             return false;
         }
-        self.remove_bodies(form_id);
+        self.remove_bodies(form_id, false);
         let owner = Owner::Ref { form_id, object: 0, layer: crate::layers::STATIC };
         let k = self.k;
         let pose = Pose::from_translation(Vec3::new(center[0] * k, center[1] * k, center[2] * k));
@@ -725,7 +725,7 @@ impl PhysWorld {
         let Ok(shape) = SharedShape::trimesh(pts, indices.to_vec()) else {
             return false;
         };
-        self.remove_bodies(form_id);
+        self.remove_bodies(form_id, false);
         let owner = Owner::Ref { form_id, object: 0, layer: crate::layers::STATIC };
         let body = self.insert_body(RigidBodyBuilder::fixed().user_data(owner.encode()));
         self.refs.entry(form_id).or_default().push(body);
@@ -741,7 +741,7 @@ impl PhysWorld {
     /// pose and objects. Replaces an earlier add of the same reference's bodies; its placed
     /// water is kept (see [`PhysWorld::add_ref`]).
     pub fn insert_ref(&mut self, p: PreparedRef) -> AddReport {
-        self.remove_bodies(p.form_id);
+        self.remove_bodies(p.form_id, false);
         let mut report = AddReport { errors: p.errors, ..Default::default() };
         let mut handles = Vec::new();
         for o in p.objects {
@@ -786,6 +786,9 @@ impl PhysWorld {
             }
             if o.motion != Motion::Dynamic {
                 self.set_actor_only_contacts(body, o.layer);
+                // A fixed body added (a static or an activator enabled) wakes nothing it
+                // touches ([`Self::quiet_body`]).
+                self.quiet_body(body);
             }
             if o.motion == Motion::Dynamic {
                 self.set_mass(body, o.material.mass);
@@ -890,14 +893,26 @@ impl PhysWorld {
         self.w.bodies[body].recompute_mass_properties_from_colliders(&self.w.colliders);
     }
 
-    /// Remove a reference from the world: its bodies and its placed water.
+    /// Remove a reference from the world: its bodies and its placed water. Taking a fixed
+    /// body away (a static or an activator disabled) wakes nothing ([`Self::quiet_body`]);
+    /// taking a dynamic body away wakes what it touched (an item picked up from under
+    /// clutter, test `clutter_added_asleep_falls_when_its_support_is_removed`).
     pub fn remove_ref(&mut self, form_id: u32) -> bool {
         let water = self.water.remove_ref(form_id);
-        self.remove_bodies(form_id) || water
+        self.remove_bodies(form_id, false) || water
     }
 
-    /// Remove a reference's bodies only.
-    fn remove_bodies(&mut self, form_id: u32) -> bool {
+    /// [`Self::remove_ref`] for a reference a script moved, whose collision is built again
+    /// where it now stands (nvf-play `PhysState::repose_ref`): taking its bodies away wakes
+    /// nothing, as the original's script move carries the body over without waking anything
+    /// ([`Self::quiet_body`]). Build the new collision quiet too ([`Self::quiet_ref`]).
+    pub fn remove_moved_ref(&mut self, form_id: u32) -> bool {
+        let water = self.water.remove_ref(form_id);
+        self.remove_bodies(form_id, true) || water
+    }
+
+    /// Remove a reference's bodies only, quietly when `moved` ([`Self::remove_moved_ref`]).
+    fn remove_bodies(&mut self, form_id: u32, moved: bool) -> bool {
         self.break_joints_for_world_ref(form_id);
         self.passes_ragdoll.remove(&form_id);
         let Some(bodies) = self.refs.remove(&form_id) else { return false };
@@ -905,6 +920,9 @@ impl PhysWorld {
         self.keyframed.remove(&form_id);
         self.wind.remove(&form_id);
         for b in bodies {
+            if moved || self.w.bodies.get(b).is_some_and(|x| x.is_fixed()) {
+                self.quiet_body(b);
+            }
             self.remove_body(b);
         }
         self.mark_dirty(DirtyBy::Bodies);
@@ -1595,6 +1613,40 @@ impl PhysWorld {
         out
     }
 
+    /// Until the next refresh or step registers it, body `b`'s colliders change nothing
+    /// for the sleeping bodies they touch: taking them away wakes none of them, and a touch
+    /// they start wakes a sleeping body only when the other side is an awake moving body
+    /// [design: vendored rapier3d's quiet colliders, vendor/rapier3d/README.nvforever.md;
+    /// rapier wakes every pair partner of a removed collider, touching or not, and both
+    /// sides of every touch that starts]. For the changes the original makes without
+    /// waking anything: Havok wakes a body only when an active body meets it or the game
+    /// activates it, and the game's worlds do not wake a body a script moves
+    /// [documented: fnv_decomp `hkpWorld::addEntity` 0x00c914d0 and `hkpWorld::removeEntity`
+    /// 0x00c91620 activate nothing they touch; `TESObjectCELL::InitHavok` 0x00552dc0 builds
+    /// the cell's world from the `bhkWorldCinfo` of 0x00c681c0, which clears
+    /// `m_shouldActivateOnRigidBodyTransformChange` (+0xa7), the flag
+    /// `hkpRigidBody::updateBroadphaseAndResetCollisionInformationOfWarpedBody` 0x00ca8700
+    /// tests before it activates a body that was moved; `Script::SetPosBase` 0x005c0740 and
+    /// `Script::MoveToFunctionBase` 0x005ccb20 move the body that way, through
+    /// `bhkNiCollisionObject::ResetSim` 0x00c6bd00]. A Courier's Stash display woke when the
+    /// activator box round its neighbour was swapped, and an item refilled beside it woke
+    /// with it, so the items fell off their bench (test
+    /// `displays_a_script_moves_stay_put_while_the_boxes_round_them_change`).
+    fn quiet_body(&mut self, b: RigidBodyHandle) {
+        let Some(body) = self.w.bodies.get(b) else { return };
+        for &c in body.colliders() {
+            self.w.narrow_phase.set_quiet(c);
+        }
+    }
+
+    /// Reference `form_id`'s collision, just built where a script moved it, wakes nothing
+    /// it touches ([`Self::quiet_body`], [`Self::remove_moved_ref`]).
+    pub fn quiet_ref(&mut self, form_id: u32) {
+        for b in self.refs.get(&form_id).cloned().unwrap_or_default() {
+            self.quiet_body(b);
+        }
+    }
+
     pub(crate) fn insert_body(&mut self, b: impl Into<RigidBody>) -> RigidBodyHandle {
         let h = self.w.insert_body(b);
         self.new_bodies.push(h);
@@ -1637,6 +1689,7 @@ impl PhysWorld {
             let _span = tracing::info_span!("phys::rapier_step").entered();
             let began = crate::step_cores::begin();
             self.step_world();
+            self.w.narrow_phase.clear_quiet();
             self.collect_vehicle_impacts();
             crate::step_cores::end(began, &mut self.step_cores);
             let c = &self.w.physics_pipeline.counters;
@@ -1813,6 +1866,8 @@ impl PhysWorld {
     fn register_query_changes(&mut self) {
         for _ in 0..2 {
             self.detect();
+            // The quiet colliders' changes are registered (`quiet_body`).
+            self.w.narrow_phase.clear_quiet();
             // Only these changes were consumed by this pass. A remedy below may
             // add bodies/marks; do not clear those before their own registration.
             self.new_bodies.clear();

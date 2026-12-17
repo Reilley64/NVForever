@@ -2487,6 +2487,106 @@ fn clutter_added_asleep_on_a_shelf_it_overlaps_stays_asleep() {
     }
 }
 
+/// A hollow box centred on `c` with half extents `h`: its six faces as one triangle mesh
+/// (Courier's Stash's activator boxes round its displays).
+fn hollow_box(c: [f32; 3], h: [f32; 3]) -> Shape {
+    let mut vertices = Vec::new();
+    for sx in [-1.0, 1.0] {
+        for sy in [-1.0, 1.0] {
+            for sz in [-1.0f32, 1.0] {
+                vertices.push([c[0] + sx * h[0], c[1] + sy * h[1], c[2] + sz * h[2]]);
+            }
+        }
+    }
+    let mut triangles = Vec::new();
+    for [a, b, c, d] in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
+        triangles.extend([[a, b, c], [a, c, d]]);
+    }
+    Shape::TriMesh { vertices, triangles, materials: vec![] }
+}
+
+/// Steps `n` times, bringing the queries up to date before each step as the game does.
+fn run_steps(w: &mut PhysWorld, n: usize) {
+    for _ in 0..n {
+        w.update_queries();
+        w.step();
+    }
+}
+
+#[test]
+fn displays_a_script_moves_stay_put_while_the_boxes_round_them_change() {
+    // Courier's Stash's reloading bench (pass 5): three items shown side by side 3 units
+    // over the bench top (put on its drawn top, above the collision), each 0.4 from the
+    // next, so they touch; round each a hollow activator box (a fixed triangle mesh) whose
+    // faces cut 0.8 into the neighbours. A spot is filled by swapping its "Empty" box for its
+    // "Full" one (Disable, Enable) and moving its item up from under the floor (SetPos: its
+    // collision built again asleep where it is put), emptied the other way round. In game
+    // the neighbours woke when a box was swapped, and an item refilled beside an awake one
+    // stayed awake: after a refill Golden Gloves and Greased Lightning fell 40 units off the
+    // bench [observed: 4 of 4 runs, test-evidence/2026-12-18-full]. The original wakes
+    // nothing for any of it (`PhysWorld::update_queries`).
+    let mut w = PhysWorld::new(PhysParams::default());
+    w.add_ref(&at(0x10, [0.0, 0.0, -5.0]), &[object(boxed([60.0, 20.0, 5.0]), Motion::Static)]);
+    let half = [12.0, 8.0, 4.0];
+    let shown = |i: u32| [i as f32 * 24.4 - 24.4, 0.0, 7.0];
+    let parked = |i: u32| [i as f32 * 24.4 - 24.4, 0.0, -500.0 - 45.0 * i as f32];
+    let (item, empty_box, full_box) = (|i: u32| 0x100 + i, |i: u32| 0x200 + i, |i: u32| 0x300 + i);
+    let swap = |w: &mut PhysWorld, out: u32, into: u32, i: u32| {
+        w.remove_ref(out);
+        let walls = hollow_box(shown(i), [half[0] + 1.2, half[1] + 1.2, half[2] + 1.2]);
+        w.add_ref(&at(into, [0.0; 3]), &[object(walls, Motion::Static)]);
+    };
+    let put = |w: &mut PhysWorld, i: u32, pos: [f32; 3]| {
+        w.remove_moved_ref(item(i));
+        add_asleep(w, item(i), pos, half);
+        w.quiet_ref(item(i));
+    };
+    for i in 0..3 {
+        swap(&mut w, 0, empty_box(i), i);
+        put(&mut w, i, parked(i));
+    }
+    run_steps(&mut w, 60);
+    for i in 0..3 {
+        swap(&mut w, empty_box(i), full_box(i), i);
+        put(&mut w, i, shown(i));
+        run_steps(&mut w, 21);
+    }
+    for _ in 0..2 {
+        for i in 0..3 {
+            swap(&mut w, full_box(i), empty_box(i), i);
+            put(&mut w, i, parked(i));
+            run_steps(&mut w, 21);
+            swap(&mut w, empty_box(i), full_box(i), i);
+            put(&mut w, i, shown(i));
+            run_steps(&mut w, 21);
+        }
+    }
+    run_steps(&mut w, 180);
+    for i in 0..3 {
+        let b = w.ref_bodies(item(i))[0];
+        assert!(b.sleeping && (b.translation[2] - 7.0).abs() < 1e-3, "item {i}: {b:?}");
+    }
+}
+
+#[test]
+fn clutter_asleep_stays_when_a_static_under_it_is_removed() {
+    // A box asleep on a static shelf that is taken away (a script disables it) stays where
+    // it was until something wakes it, as in the original, whose worlds wake nothing on a
+    // removal (`PhysWorld::update_queries`); a dynamic support taken away still wakes it
+    // (`clutter_added_asleep_falls_when_its_support_is_removed`).
+    let mut w = ground();
+    w.add_ref(&at(0x9B, [100.0, 100.0, 290.0]), &[object(boxed([20.0, 20.0, 5.0]), Motion::Static)]);
+    add_asleep(&mut w, 0x99, [100.0, 100.0, 300.0], [5.0, 5.0, 5.0]);
+    run_steps(&mut w, 10);
+    assert!(w.remove_ref(0x9B));
+    run_steps(&mut w, 60);
+    let b = w.ref_bodies(0x99)[0];
+    assert!(b.sleeping && (b.translation[2] - 300.0).abs() < 1e-3, "{b:?}");
+    assert!(w.push_ref(0x99, b.translation, [0.0, 0.0, -1.0], 100.0).is_some());
+    run_steps(&mut w, 60);
+    assert!(w.ref_bodies(0x99)[0].translation[2] < 250.0, "woken, it falls");
+}
+
 #[test]
 fn clutter_asleep_on_a_keyframed_lid_stays_asleep() {
     // A container's keyframed lid (a fixed body), a bottle overlapping it.
