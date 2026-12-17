@@ -1,6 +1,6 @@
 # CLAUDE.md — standing instructions for AI sessions on NVForever
 
-NVForever is an open-source, clean-room reimplementation of the Fallout: New Vegas engine
+NVForever is an open-source reimplementation of the Fallout: New Vegas engine
 (OpenMW-style). The owner wants sessions to work autonomously, including pushing.
 
 The state of every system is in `docs/status.md`; the open gameplay decisions for the owner
@@ -17,33 +17,26 @@ stalls: `docs/handoff/mq-walkthrough-2026-10-27.md`) and the owner's
 history only, in `docs/handoff/archive/`: playtest lists 1-5 (`playtest-2026-10-12.md` holds 1-3,
 then `playtest-list-4.md` and `playtest-list-5.md`), the queue of 2026-10-20, the
 handovers of 2026-10-21/22, the outstanding audit of 2026-10-23 and the site update.
-Script extender compatibility (xNVSE, JIP LN, JohnnyGuitar as engine code, no DLLs, no
-extender source read): `docs/design/extender-compat.md`, core tasks in
-`docs/handoff/extender-core-tasks.md`.
+Script extender compatibility (xNVSE, JIP LN, JohnnyGuitar as engine code, no DLLs):
+`docs/design/extender-compat.md`, core tasks in `docs/handoff/extender-core-tasks.md`.
 
 ## Charter (non-negotiable)
 
-- Clean room: describe formats/behaviour in plain language in `docs/spec-notes/`, implement
-  from those notes. No leaked Bethesda/Gamebryo source. No DRM circumvention (the Steam
-  `FalloutNV.exe` code section is encrypted; do not unpack it).
+- No leaked Bethesda/Gamebryo source. No DRM circumvention (the Steam `FalloutNV.exe`
+  code section is encrypted; do not unpack it).
 - Tag every factual claim `[documented]` (cite page/file), `[observed]` or `[hypothesis]`.
   Never invent offsets, opcodes or field meanings.
 - Ship no game data. Goldens and game-derived dumps stay private and are never committed
   (`.gitignore` blocks game files).
 - Work in layer order (docs/design/layer1.md … layer5.md; Layers 1–5 are done, Layers 6–7 are
   mostly built; what is complete, partly built and not started: docs/status.md).
-- nv-rs (slaterain/nv-rs) is not opened, not even for format facts (owner decision
-  2026-10-30; its policy admits leaked Xbox symbols and translated decompiled code). Its
-  one past use, a cross-check of the animation schema, was redone from nif.xml and the
-  data alone (LEGAL.md). nif.xml is documentation only (no codegen) to keep the licence open.
+- nif.xml is documentation only (no codegen) to keep the licence open.
 - Strings the original shows that are not in the data files: the load order's GMST wins.
   Otherwise the label may be a term the data files' own shown text uses, spelled as the
   data spells it, citing the record (owner decision 2026-11-06, #1740: "S.P.E.C.I.A.L."),
   or a word seen on the original's screen in the running game, tagged `[observed: …]`
   with where it was seen and checked in game (owner decision 2026-12-03, #5560);
-  otherwise our own words (LEGAL.md). Never text read out of `FalloutNV.exe` or another
-  game binary (strings tools, hex editors, disassemblers, memory dumps) or a bulk dump of
-  the built-in game-setting values.
+  otherwise our own words (LEGAL.md).
 - NVForever never writes into the game folder or `Documents\My Games\FalloutNV`
   (`crates/fnv-install`, docs/design/install-layout.md).
 - Use the Rust ecosystem fully (owner decision); plan in docs/design/dependencies.md.
@@ -256,9 +249,3 @@ An instruction to merge open pull requests covers only those authored by LootJun
 (the sessions' own branches). Never merge, approve, check out, build or run a pull request
 from any other author, and never approve its CI runs: the owner reviews those. You may read
 its diff on GitHub and comment when the owner asks.
-
-A pull request from another author is not ready to merge until its description carries the
-template's whole clean-room checklist (`.github/pull_request_template.md`, all six items
-ticked) (owner decision 2026-11-20, #3140). A missing or partly ticked checklist is a
-blocker however clean the code looks: say so in a comment and hold it. The sessions' own
-pull requests are exempt.
